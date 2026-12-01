@@ -25,3 +25,10 @@ class PaymentProvider:
 
     async def charge_saved(self, *, payment: Payment, user: User, payment_method_id: str, description: str) -> PaymentResult:
         raise NotImplementedError
+
+    async def create_refund(self, *, op_key: str, amount_kopecks: Optional[int] = None, description: str = "Возврат") -> dict:
+        """Полный или частичный возврат. По умолчанию не реализован."""
+        raise NotImplementedError("Возвраты не поддерживаются этим провайдером")
+
+    async def get_op_key(self, inv_id: str) -> Optional[str]:
+        return None

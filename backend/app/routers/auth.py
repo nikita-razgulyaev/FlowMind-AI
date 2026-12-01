@@ -48,12 +48,27 @@ async def _send_token_email(db: AsyncSession, user: User, kind: str) -> Optional
     await db.commit()
     if kind == "verify":
         link = f"{settings.app_url}/verify-email?token={raw}"
-        await send_email(user.email, "Подтвердите email — FlowMind AI",
-                         f"Здравствуйте!\n\nПодтвердите адрес, перейдя по ссылке (действует 24 часа):\n{link}\n")
+        await send_email(
+            user.email,
+            "Подтвердите email — FlowMind AI",
+            f"Здравствуйте!\n\n"
+            f"Вы зарегистрировались в FlowMind AI. Подтвердите адрес, перейдя по ссылке "
+            f"(действует 24 часа):\n\n{link}\n\n"
+            f"Если это были не вы — просто проигнорируйте письмо.\n\n"
+            f"С уважением,\nКоманда FlowMind AI\n",
+        )
     else:
         link = f"{settings.app_url}/reset-password?token={raw}"
-        await send_email(user.email, "Сброс пароля — FlowMind AI",
-                         f"Вы запросили сброс пароля. Ссылка действует 1 час:\n{link}\n\nЕсли это были не вы, просто проигнорируйте письмо.")
+        await send_email(
+            user.email,
+            "Сброс пароля — FlowMind AI",
+            f"Здравствуйте!\n\n"
+            f"Вы (или кто-то другой) запросили сброс пароля для аккаунта {user.email}.\n\n"
+            f"Перейдите по ссылке, чтобы задать новый пароль (действует 1 час):\n\n{link}\n\n"
+            f"Если вы не запрашивали сброс — просто проигнорируйте это письмо. "
+            f"Пароль останется прежним.\n\n"
+            f"С уважением,\nКоманда FlowMind AI\n",
+        )
     return link if settings.demo_mode else None
 
 

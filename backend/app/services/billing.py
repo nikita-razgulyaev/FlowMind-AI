@@ -46,6 +46,8 @@ def payment_dto(p: Payment) -> dict:
         "amount": p.amount, "plan_price": p.plan_price, "currency": p.currency, "status": p.status,
         "failure_reason": p.failure_reason, "confirmation_url": p.confirmation_url,
         "created_at": p.created_at, "paid_at": p.paid_at,
+        "refunded_amount": getattr(p, "refunded_amount", 0) or 0,
+        "refunded_at": getattr(p, "refunded_at", None),
         "card": (p.meta or {}).get("card"),
     }
 

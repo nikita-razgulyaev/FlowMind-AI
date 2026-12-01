@@ -72,10 +72,13 @@ async def _own_payment(db: AsyncSession, user: User, payment_id: int) -> Payment
 @router.get("/billing/payments/{payment_id}")
 async def payment_status(payment_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     p = await _own_payment(db, user, payment_id)
-    # если вебхук не дошёл (например, локальная отладка) — уточняем статус у провайдера
-    if p.status in ("pending", "requires_action") and p.provider == "yookassa" and p.provider_payment_id:
+    # если вебхук/ResultURL не дошёл — уточняем статус у провайдера
+    if p.status in ("pending", "requires_action") and p.provider_payment_id and p.provider in ("yookassa", "robokassa"):
         try:
-            result = await get_provider("yookassa").fetch_payment(p.provider_payment_id)
+            result = await get_provider(p.provider).fetch_payment(p.provider_payment_id)
+            if p.provider == "robokassa" and result.status == "succeeded" and not result.payment_method_id:
+                result.payment_method_id = p.provider_payment_id
+                result.payment_method_label = "Робокасса (рекуррент)"
             await billing.apply_result(db, p, result)
         except Exception:
             pass
@@ -101,6 +104,62 @@ async def yookassa_webhook(request: Request, db: AsyncSession = Depends(get_db))
         raise HTTPException(502, "Payment provider unavailable")      # ЮKassa повторит уведомление
     await billing.apply_result(db, p, result)
     return {"ok": True}
+
+
+# ───────── Робокасса: ResultURL ─────────
+
+@router.post("/billing/robokassa/result")
+@router.get("/billing/robokassa/result")
+async def robokassa_result(request: Request, db: AsyncSession = Depends(get_db)):
+    """ResultURL Робокассы. Ответ должен быть ровно OK{InvId}, иначе Робокасса повторит уведомление.
+
+    В кабинете Робокассы укажите:
+      Result URL = https://<ваш-домен>/api/billing/robokassa/result
+      метод = POST (или GET — поддерживаем оба).
+    """
+    from fastapi.responses import PlainTextResponse
+    from ..payments.robokassa import RobokassaProvider
+
+    # Параметры могут прийти и как form, и как query
+    if request.method == "POST":
+        form = await request.form()
+        data = {k: str(v) for k, v in form.items()}
+    else:
+        data = dict(request.query_params)
+
+    out_sum = data.get("OutSum") or data.get("out_sum") or ""
+    inv_id = data.get("InvId") or data.get("inv_id") or data.get("InvoiceID") or ""
+    signature = data.get("SignatureValue") or data.get("signaturevalue") or ""
+    if not inv_id:
+        return PlainTextResponse("bad request", status_code=400)
+
+    shp = {k: v for k, v in data.items() if k.lower().startswith("shp_")}
+    provider = RobokassaProvider()
+    try:
+        if not provider.verify_result_signature(out_sum, inv_id, signature, shp or None):
+            return PlainTextResponse("bad sign", status_code=400)
+    except RuntimeError:
+        return PlainTextResponse("not configured", status_code=503)
+
+    p = (await db.execute(
+        select(Payment).where(Payment.provider == "robokassa", Payment.id == int(inv_id))
+    )).scalars().first()
+    if p is None:
+        # неизвестный счёт — всё равно OK, чтобы Робокасса не долбила
+        return PlainTextResponse(f"OK{inv_id}")
+
+    try:
+        result = await provider.fetch_payment(str(inv_id))
+        # Для recurring: payment_method_id = InvId этого (родительского) платежа
+        if result.status == "succeeded" and not result.payment_method_id:
+            result.payment_method_id = str(inv_id)
+            result.payment_method_label = "Робокасса (рекуррент)"
+        await billing.apply_result(db, p, result)
+    except Exception:
+        # 5xx → Робокасса повторит; не подтверждаем
+        return PlainTextResponse("error", status_code=502)
+
+    return PlainTextResponse(f"OK{inv_id}")
 
 
 # ───────── Демо-оплата (PAYMENT_PROVIDER=mock) ─────────

@@ -122,12 +122,22 @@ class Settings(BaseSettings):
     smtp_starttls: bool = True
 
     # --- оплата ---
-    payment_provider: str = "mock"            # mock | yookassa
+    payment_provider: str = "mock"            # mock | yookassa | robokassa
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""
     yookassa_receipts: bool = False           # отправлять чек по 54-ФЗ вместе с платежом
     yookassa_vat_code: int = 1
     yookassa_tax_system_code: Optional[int] = None
+    # Робокасса
+    robokassa_merchant_login: str = ""
+    robokassa_password1: str = ""             # для формирования ссылки на оплату
+    robokassa_password2: str = ""             # для проверки ResultURL и OpState
+    robokassa_password3: str = ""             # для Refund API (JWT)
+    robokassa_hash_algo: str = "md5"          # md5 | sha256 | sha512
+    robokassa_is_test: bool = False
+    robokassa_receipts: bool = False          # передавать Receipt (54-ФЗ)
+    robokassa_sno: str = "usn_income"         # система налогообложения в чеке
+    robokassa_tax: str = "none"               # ставка НДС в позиции чека
 
     # --- LLM ---
     llm_mode: str = ""                        # local | cloud; по умолчанию зависит от deployment_mode

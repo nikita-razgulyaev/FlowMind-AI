@@ -231,7 +231,10 @@ async def audit_log(limit: int = 100, admin: User = Depends(require_admin), db: 
 def feedback_dto(f: Feedback) -> dict:
     return {"id": f.id, "created_at": f.created_at, "status": f.status, "type": f.type, "name": f.name, "email": f.email,
             "plan": f.plan, "user_id": f.user_id, "message": f.message, "page": f.page, "user_agent": f.user_agent,
-            "spam_reason": f.spam_reason, "admin_note": f.admin_note or "", "forward_status": f.forward_status}
+            "spam_reason": f.spam_reason, "admin_note": f.admin_note or "", "forward_status": f.forward_status,
+            "reply_text": getattr(f, "reply_text", None) or "",
+            "replied_at": getattr(f, "replied_at", None),
+            "replied_by": getattr(f, "replied_by", None)}
 
 
 def _feedback_filter(status: str, type_: str, q: str):
@@ -328,6 +331,135 @@ async def admin_feedback_delete(feedback_id: int, admin: User = Depends(require_
     await db.commit()
     await audit(db, admin, "feedback.delete", str(feedback_id))
     return {"ok": True}
+
+
+class FeedbackReplyIn(BaseModel):
+    body: str = Field(..., min_length=1, max_length=5000)
+    mark_done: bool = True
+
+
+@router.post("/feedback/{feedback_id}/reply")
+async def admin_feedback_reply(
+    feedback_id: int,
+    data: FeedbackReplyIn,
+    background: BackgroundTasks,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ответ пользователю на обращение: письмо на email + сохранение в карточке + статус done."""
+    from ..services.mailer import send_email
+    from ..services.feedback import TYPE_LABELS
+
+    f = await db.get(Feedback, feedback_id)
+    if not f:
+        raise HTTPException(404, "Not found")
+    if f.status == "spam":
+        raise HTTPException(400, detail={"code": "is_spam", "message": "Нельзя отвечать на спам — сначала верните из спама"})
+    to = (f.email or "").strip()
+    if not to:
+        raise HTTPException(400, detail={"code": "no_email", "message": "У обращения нет email — ответить письмом нельзя"})
+
+    name = (f.name or "").strip()
+    type_label = TYPE_LABELS.get(f.type, f.type)
+    created = f.created_at.strftime("%d.%m.%Y %H:%M") if f.created_at else "—"
+    greeting = f", {name}" if name else ""
+    support = settings.support_email or settings.smtp_from or "support@flowmind.local"
+
+    subject = f"Re: Ваше обращение в FlowMind AI [#{f.id}]"
+    body = (
+        f"Здравствуйте{greeting}!\n\n"
+        f"Спасибо, что написали нам.\n\n"
+        f"{data.body.strip()}\n\n"
+        f"---\n"
+        f"Это ответ на ваше обращение от {created} (тип: {type_label}).\n"
+        f"Если остались вопросы — просто ответьте на это письмо.\n\n"
+        f"С уважением,\n"
+        f"Команда FlowMind AI\n"
+        f"{support}\n"
+    )
+
+    f.reply_text = data.body.strip()
+    f.replied_at = utcnow()
+    f.replied_by = admin.id
+    if data.mark_done:
+        f.status = "done"
+    elif f.status == "new":
+        f.status = "in_progress"
+    await db.commit()
+    await audit(db, admin, "feedback.reply", str(feedback_id), {"to": to, "mark_done": data.mark_done})
+
+    background.add_task(send_email, to, subject, body)
+    return feedback_dto(f)
+
+
+class RefundIn(BaseModel):
+    amount_kopecks: Optional[int] = Field(default=None, ge=1)  # None = полный возврат
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/payments/{payment_id}/refund")
+async def admin_payment_refund(
+    payment_id: int,
+    data: RefundIn,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Полный или частичный возврат через провайдера (Робокасса). Оптимально для 54-ФЗ и оферты."""
+    from ..payments import get_provider
+    from ..services.mailer import send_email
+
+    p = await db.get(Payment, payment_id)
+    if not p:
+        raise HTTPException(404, "Payment not found")
+    if p.status not in ("succeeded", "partially_refunded"):
+        raise HTTPException(400, detail={"code": "bad_status", "message": "Возврат возможен только для успешного платежа"})
+
+    already = getattr(p, "refunded_amount", 0) or 0
+    remaining = p.amount - already
+    if remaining <= 0:
+        raise HTTPException(400, detail={"code": "already_refunded", "message": "Платёж уже полностью возвращён"})
+
+    amount = data.amount_kopecks if data.amount_kopecks is not None else remaining
+    if amount > remaining:
+        raise HTTPException(400, detail={"code": "too_much", "message": f"Максимум к возврату: {remaining} коп."})
+
+    provider = get_provider(p.provider)
+    inv_id = p.provider_payment_id or str(p.id)
+    try:
+        op_key = await provider.get_op_key(inv_id)
+        if not op_key:
+            raise RuntimeError("Не удалось получить OpKey операции у провайдера")
+        result = await provider.create_refund(
+            op_key=op_key,
+            amount_kopecks=amount if amount < remaining else None,
+            description=data.reason or "Возврат по запросу",
+        )
+    except NotImplementedError:
+        raise HTTPException(400, detail={"code": "no_refunds", "message": "Этот платёжный провайдер не поддерживает возвраты через API"})
+    except Exception as e:
+        raise HTTPException(502, detail={"code": "refund_failed", "message": str(e)[:300]})
+
+    p.refunded_amount = already + amount
+    p.refunded_at = utcnow()
+    p.status = "refunded" if p.refunded_amount >= p.amount else "partially_refunded"
+    p.meta = {**(p.meta or {}), "last_refund": {"amount": amount, "reason": data.reason, "provider": result}}
+    await db.commit()
+    await audit(db, admin, "payment.refund", str(payment_id), {"amount": amount, "reason": data.reason})
+
+    # Уведомить пользователя
+    user = await db.get(User, p.user_id) if p.user_id else None
+    if user and user.email:
+        rub = f"{amount / 100:.2f}"
+        await send_email(
+            user.email,
+            "Возврат средств — FlowMind AI",
+            f"Здравствуйте!\n\n"
+            f"По платежу #{p.id} оформлен возврат на сумму {rub} ₽.\n"
+            f"{('Причина: ' + data.reason) if data.reason else ''}\n\n"
+            f"Средства поступят на карту в сроки, установленные банком (обычно 3–10 рабочих дней).\n\n"
+            f"С уважением,\nКоманда FlowMind AI\n",
+        )
+    return billing.payment_dto(p)
 
 
 @router.delete("/feedback")

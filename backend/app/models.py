@@ -137,13 +137,15 @@ class Payment(Base):
     amount = Column(Integer, nullable=False)                              # копейки — сколько реально списано
     plan_price = Column(Integer, nullable=False)                          # копейки — полная цена периода
     currency = Column(String(3), default="RUB")
-    status = Column(String(20), default="pending", nullable=False)        # pending | requires_action | succeeded | failed | canceled
+    status = Column(String(20), default="pending", nullable=False)        # pending | requires_action | succeeded | failed | canceled | refunded | partially_refunded
     failure_reason = Column(String(255), nullable=True)
     idempotency_key = Column(String(64), nullable=False)
     confirmation_url = Column(String(512), nullable=True)
     meta = Column(JSON, default=dict)
     created_at = Column(UTCDateTime, default=utcnow)
     paid_at = Column(UTCDateTime, nullable=True)
+    refunded_amount = Column(Integer, default=0, nullable=False)          # копейки, уже возвращено
+    refunded_at = Column(UTCDateTime, nullable=True)
 
 
 class UsageCounter(Base):
@@ -207,6 +209,9 @@ class Feedback(Base):
     spam_reason = Column(String(40), default="")                              # honeypot | too_fast | links
     admin_note = Column(Text, default="")
     forward_status = Column(String(20), default="off")                        # off | pending | sent | failed (копия в Formspree)
+    reply_text = Column(Text, default="")                                     # текст ответа администратора
+    replied_at = Column(UTCDateTime, nullable=True)
+    replied_by = Column(Integer, nullable=True)                               # admin user_id
 
 
 # ───────────────────────── воркфлоу ─────────────────────────
