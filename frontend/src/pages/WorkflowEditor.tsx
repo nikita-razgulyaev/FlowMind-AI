@@ -41,7 +41,8 @@ import AiChatPanel from "../components/canvas/AiChatPanel";
 import { getSettings } from "../utils/settings";
 import TutorialModal from "../components/tutorial/TutorialModal";
 import InteractiveTour, { TOUR_ACTIVE_KEY } from "../components/tutorial/InteractiveTour";
-import { markTourSeen, tourSeen } from "../utils/tour";
+import { markTourSeen, tourSeen, tourUserKey } from "../utils/tour";
+import { useAuth } from "../store/auth";
 import ConfirmDialog from "../components/ConfirmDialog";
 
 /** Снимок сценария для сравнения «есть ли несохранённые изменения». */
@@ -272,8 +273,33 @@ export default function WorkflowEditor() {
     const [runProgress, setRunProgress] = useState<Record<string, NodeRunState> | null>(null);
     const [isRunning, setIsRunning] = useState(false);
     const [runFinished, setRunFinished] = useState(false);
+    // После правки сценария прошлый результат уже не отражает то, что на холсте: убираем зелёные рамки и время у шагов.
+    // Положение карточек не учитываем — перетаскивание результат не меняет.
+    const graphSignature = useMemo(
+        () =>
+            JSON.stringify({
+                nodes: nodes.map((n) => ({ id: n.id, type: n.type, config: n.data?.config ?? {} })),
+                edges: edges.map((e) => [e.id, e.source, e.target, e.sourceHandle ?? null]),
+            }),
+        [nodes, edges],
+    );
+    const lastGraphSignature = useRef(graphSignature);
+    useEffect(() => {
+        if (lastGraphSignature.current === graphSignature) return;
+        lastGraphSignature.current = graphSignature;
+        if (isRunning) return;
+        setRunProgress(null);
+        setRunFinished(false);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [graphSignature]);
     const [tourActive, setTourActive] = useState(() => sessionStorage.getItem(TOUR_ACTIVE_KEY) === "1");
     const [welcomeOpen, setWelcomeOpen] = useState(false);
+    const meId = useAuth((st) => tourUserKey(st.me?.user));
+    // Обучение предлагаем только тем, у кого ещё нет ни одного сценария: «первый чистый сценарий» нового пользователя
+    const hasScenarios = useAuth((st) => {
+        const w = st.me?.workflows;
+        return !!w && w.ai_workflows + w.regular_workflows > 0;
+    });
     const pollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
     const [showLog, setShowLog] = useState(logParam !== null);
     const [showAiChat, setShowAiChat] = useState(false);
@@ -441,7 +467,7 @@ export default function WorkflowEditor() {
     const startTour = () => {
         sessionStorage.setItem(TOUR_ACTIVE_KEY, "1");
         sessionStorage.removeItem("flowmind.tour.step");
-        markTourSeen();
+        markTourSeen(meId);
         setWelcomeOpen(false);
         setTourActive(true);
     };
@@ -457,11 +483,11 @@ export default function WorkflowEditor() {
             const next = new URLSearchParams(searchParams);
             next.delete("tour");
             setSearchParams(next, { replace: true });
-        } else if (!isEditing && !tourSeen() && !tourActive) {
+        } else if (!isEditing && !tourSeen(meId) && !hasScenarios && !tourActive) {
             setWelcomeOpen(true);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [searchParams, isEditing]);
+    }, [searchParams, isEditing, meId, hasScenarios]);
 
     const buildPayload = () => ({
         name,
@@ -984,7 +1010,7 @@ export default function WorkflowEditor() {
                 open={welcomeOpen}
                 mode="welcome"
                 onClose={() => {
-                    markTourSeen();
+                    markTourSeen(meId);
                     setWelcomeOpen(false);
                 }}
                 onStartInteractive={startTour}
@@ -1002,6 +1028,7 @@ export default function WorkflowEditor() {
                             id: n.id,
                             type: String(n.type),
                             prompt: String((n.data?.config as Record<string, unknown> | undefined)?.prompt ?? ""),
+                            testInput: String((n.data?.config as Record<string, unknown> | undefined)?.test_input ?? ""),
                         })),
                         edgesCount: edges.length,
                         selectedType: selectedNode ? String(selectedNode.type) : null,

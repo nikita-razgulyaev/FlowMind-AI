@@ -74,6 +74,29 @@ describe("интерактивная подсказка", () => {
         expect(screen.getByText(/Шаг 2 из/)).toBeTruthy();
         vi.useRealTimers();
     });
+
+    it("текст запроса к нейросети в обучении можно скопировать", () => {
+        sessionStorage.setItem("flowmind.tour.step", "4");
+        render(<InteractiveTour progress={base} onClose={() => {}} />);
+        expect(screen.getByText("Напишите вежливый ответ клиенту: {input}")).toBeTruthy();
+        expect(screen.getByText("Скопировать")).toBeTruthy();
+    });
+
+    it("шаг с текстом для нейросети ждёт выбранный триггер и непустое тестовое сообщение", async () => {
+        sessionStorage.setItem("flowmind.tour.step", "3");
+        const nodes = [
+            { id: "t", type: "manual", testInput: "" },
+            { id: "l", type: "llm", prompt: "Напишите вежливый ответ клиенту: {input}" },
+        ];
+        const { rerender } = render(<InteractiveTour progress={{ ...base, nodes, edgesCount: 1, selectedType: "manual" }} onClose={() => {}} />);
+        expect(screen.getByText("Добавьте текст для обработки")).toBeTruthy();
+        expect(screen.queryByText("Отлично!")).toBeNull();
+        // текст есть, но выбрана не карточка триггера — шаг не засчитывается
+        rerender(<InteractiveTour progress={{ ...base, nodes: [{ ...nodes[0], testInput: "Где мой заказ?" }, nodes[1]], edgesCount: 1, selectedType: "llm" }} onClose={() => {}} />);
+        expect(screen.queryByText("Отлично!")).toBeNull();
+        rerender(<InteractiveTour progress={{ ...base, nodes: [{ ...nodes[0], testInput: "Где мой заказ?" }, nodes[1]], edgesCount: 1, selectedType: "manual" }} onClose={() => {}} />);
+        expect(screen.getByText("Отлично!")).toBeTruthy();
+    });
 });
 
 describe("конструктор параметров инструмента", () => {

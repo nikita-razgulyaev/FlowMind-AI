@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, X } from "lucide-react";
+import { CheckCircle2, Copy, X } from "lucide-react";
 
 export interface TourProgress {
-    nodes: { id: string; type: string; prompt?: string }[];
+    nodes: { id: string; type: string; prompt?: string; testInput?: string }[];
     edgesCount: number;
     selectedType: string | null;
     hasRun: boolean;
@@ -12,8 +12,10 @@ export interface TourProgress {
 interface Step {
     id: string;
     target: string; // значение data-tour у подсвечиваемого элемента
+    fallbackTarget?: string; // что подсвечивать, пока нужного элемента нет на экране (например, панель настроек закрыта)
     title: string;
     text: string;
+    sample?: string; // готовый текст, который можно скопировать и вставить
     done: (p: TourProgress) => boolean;
 }
 
@@ -21,6 +23,10 @@ export const TOUR_ACTIVE_KEY = "flowmind.tour.active";
 const STEP_KEY = "flowmind.tour.step";
 
 const TRIGGERS = ["manual", "telegram_trigger", "email_trigger", "webhook", "schedule"];
+
+/** Текст, который нейросеть обработает при проверке: вставляется в поле «Тестовое сообщение» триггера. */
+const SAMPLE_PROMPT = "Напишите вежливый ответ клиенту: {input}";
+const SAMPLE_MESSAGE = "Добрый день! Где мой заказ 5521? Он должен был прийти вчера.";
 
 const STEPS: Step[] = [
     {
@@ -45,16 +51,30 @@ const STEPS: Step[] = [
         done: (p) => p.edgesCount >= 1,
     },
     {
+        id: "input",
+        target: "test-input",
+        fallbackTarget: "canvas",
+        title: "Добавьте текст для обработки",
+        text: "Нажмите на карточку «Ручной запуск» — справа откроются настройки. В поле «Тестовое сообщение» вставьте пример ниже. Нейросеть подставит его вместо {input} и напишет ответ.",
+        sample: SAMPLE_MESSAGE,
+        // Нужен выбранный триггер и непустой текст: сам пример менять можно
+        done: (p) => {
+            if (p.selectedType === null || !TRIGGERS.includes(p.selectedType)) return false;
+            const trigger = p.nodes.find((n) => n.type === p.selectedType);
+            return (trigger?.testInput ?? "").trim().length > 0;
+        },
+    },
+    {
         id: "configure",
         target: "canvas",
         title: "Настройте шаг",
-        text: "Нажмите на карточку «Нейросеть» — справа откроются настройки. В поле запроса напишите задание точно так: «Напишите вежливый ответ клиенту: {input}».",
+        text: "Нажмите на карточку «Нейросеть» — справа откроются настройки. В поле запроса вставьте задание ниже точно так, как оно написано: {input} — это место, куда подставится текст клиента.",
+        sample: SAMPLE_PROMPT,
         // Нужны: связь, выбранная нейросеть и точный текст запроса из подсказки
         done: (p) => {
             if (p.edgesCount < 1 || p.selectedType !== "llm") return false;
             const llm = p.nodes.find((n) => n.type === "llm");
-            const expected = "Напишите вежливый ответ клиенту: {input}";
-            return (llm?.prompt ?? "").trim() === expected;
+            return (llm?.prompt ?? "").trim() === SAMPLE_PROMPT;
         },
     },
     {
@@ -73,11 +93,13 @@ const STEPS: Step[] = [
     },
 ];
 
-function useTargetRect(target: string) {
+function useTargetRect(target: string, fallbackTarget?: string) {
     const [rect, setRect] = useState<DOMRect | null>(null);
     useEffect(() => {
         const update = () => {
-            const el = document.querySelector(`[data-tour="${target}"]`);
+            const el =
+                document.querySelector(`[data-tour="${target}"]`) ??
+                (fallbackTarget ? document.querySelector(`[data-tour="${fallbackTarget}"]`) : null);
             setRect(el ? el.getBoundingClientRect() : null);
         };
         update();
@@ -87,7 +109,7 @@ function useTargetRect(target: string) {
             window.clearInterval(timer);
             window.removeEventListener("resize", update);
         };
-    }, [target]);
+    }, [target, fallbackTarget]);
     return rect;
 }
 
@@ -113,7 +135,17 @@ export default function InteractiveTour({
     const finished = index >= STEPS.length;
     const step = STEPS[Math.min(index, STEPS.length - 1)];
     const stepDone = useMemo(() => !finished && step.done(progress), [finished, step, progress]);
-    const rect = useTargetRect(finished ? "" : step.target);
+    const [copied, setCopied] = useState(false);
+    const copySample = async (text: string) => {
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+        } catch {
+            /* буфер недоступен — текст можно выделить и скопировать вручную */
+        }
+    };
+    const rect = useTargetRect(finished ? "" : step.target, finished ? undefined : step.fallbackTarget);
 
     // Зависим и от step.id: если следующий шаг уже выполнен, stepDone остаётся true —
     // без смены step эффект бы не сработал повторно.
@@ -173,6 +205,17 @@ export default function InteractiveTour({
                         </p>
                         <p className="mt-0.5 text-sm font-semibold text-gray-900">{step.title}</p>
                         <p className="mt-1 text-sm leading-snug text-gray-600">{step.text}</p>
+                        {step.sample && (
+                            <div className="mt-2 flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 p-2">
+                                <p className="flex-1 select-all text-sm leading-snug text-gray-800">{step.sample}</p>
+                                <button
+                                    onClick={() => copySample(step.sample!)}
+                                    className="flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50"
+                                >
+                                    <Copy className="h-3.5 w-3.5" /> {copied ? "Скопировано" : "Скопировать"}
+                                </button>
+                            </div>
+                        )}
                         <div className="mt-3 flex items-center justify-between">
                             <button onClick={onClose} className="text-xs text-gray-400 hover:text-gray-600 hover:underline">
                                 Завершить обучение

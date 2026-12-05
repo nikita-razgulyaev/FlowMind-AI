@@ -17,11 +17,23 @@ let defaults: AppSettings = {
     defaultTemperature: 0.3,
 };
 
+/** В облачной версии локальные модели недоступны: сохранённый ранее режим Local не должен попадать в новые шаги. */
+let cloudOnly = false;
+
+export function setCloudOnly(value: boolean): void {
+    cloudOnly = value;
+}
+
 export function setDeploymentDefaults(partial: Partial<AppSettings>): void {
     defaults = { ...defaults, ...partial };
 }
 
 export function getSettings(): AppSettings {
+    const base = readSettings();
+    return cloudOnly ? { ...base, defaultMode: "cloud" } : base;
+}
+
+function readSettings(): AppSettings {
     try {
         const raw = localStorage.getItem(KEY);
         if (!raw) return defaults;

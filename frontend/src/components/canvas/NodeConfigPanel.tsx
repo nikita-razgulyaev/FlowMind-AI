@@ -146,7 +146,7 @@ function TestInputField({
     hint?: string;
 }) {
     return (
-        <div>
+        <div data-tour="test-input">
             <label className={label}>Тестовое сообщение для кнопки «Запустить» (подставится в {"{input}"})</label>
             <textarea
                 value={cfg.test_input || ""}
@@ -265,6 +265,20 @@ export default function NodeConfigPanel({
     // В облачной версии локальные модели (Ollama) недоступны — режим только Cloud.
     const isCloudDeployment = useAuth((st) => st.config?.deployment_mode === "cloud");
     const modes = (isCloudDeployment ? ["cloud"] : ["local", "cloud"]) as ("local" | "cloud")[];
+    // Режим шага: если он не задан или недопустим на этом сервере (например, Local в облачной версии), берём режим сервера по умолчанию
+    const serverDefaultMode = useAuth((st) => st.config?.default_llm_mode);
+    const llmMode: "local" | "cloud" = modes.includes(cfg.mode)
+        ? cfg.mode
+        : serverDefaultMode && modes.includes(serverDefaultMode)
+          ? serverDefaultMode
+          : modes[modes.length - 1];
+    const cfgForModels = { ...cfg, mode: llmMode };
+    const isAiNode = node.type === "llm" || node.type === "agent";
+    useEffect(() => {
+        // Исправляем сам шаг, иначе при запуске он пойдёт в недоступный режим
+        if (isAiNode && cfg.mode !== llmMode) set({ mode: llmMode, model: llmMode === "cloud" ? "" : cfg.model ?? LLM_MODELS.local[0].value });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [node.id, cfg.mode, llmMode, isAiNode]);
 
     useEffect(() => {
         api.getConnections().then(({ data }) => {
@@ -351,7 +365,7 @@ export default function NodeConfigPanel({
                                         })
                                     }
                                     className={`flex-1 py-1.5 rounded-lg text-xs font-medium ${
-                                        cfg.mode === m
+                                        llmMode === m
                                             ? "bg-blue-600 text-white"
                                             : "bg-gray-100 text-gray-600"
                                     }`}
@@ -361,7 +375,7 @@ export default function NodeConfigPanel({
                             ))}
                         </div>
 
-                        {cfg.mode === "cloud" && (
+                        {llmMode === "cloud" && (
                             <div>
                                 <label className={label}>
                                     Подключение нейросети (раздел «Подключения»)
@@ -389,7 +403,7 @@ export default function NodeConfigPanel({
                             </div>
                         )}
 
-                        <ModelPicker cfg={cfg} set={set} aiConnections={aiConnections} platformModels={platformModels} />
+                        <ModelPicker cfg={cfgForModels} set={set} aiConnections={aiConnections} platformModels={platformModels} />
                         <div>
                             <label className={label}>
                                 Запрос к нейросети (промпт). В нём можно использовать {"{input}"} — сообщение клиента — и {"{имя_шага}"} — результат другого шага
@@ -885,7 +899,7 @@ export default function NodeConfigPanel({
                                     key={m}
                                     onClick={() => set({ mode: m })}
                                     className={`flex-1 py-1.5 rounded-lg text-xs font-medium ${
-                                        (cfg.mode || "local") === m
+                                        llmMode === m
                                             ? "bg-indigo-600 text-white"
                                             : "bg-gray-100 text-gray-600"
                                     }`}
@@ -895,7 +909,7 @@ export default function NodeConfigPanel({
                             ))}
                         </div>
 
-                        {cfg.mode === "cloud" && (
+                        {llmMode === "cloud" && (
                             <div>
                                 <label className={label}>
                                     Подключение (нужна модель с tool calling;
@@ -930,7 +944,7 @@ export default function NodeConfigPanel({
                             </div>
                         )}
 
-                        <ModelPicker cfg={cfg} set={set} aiConnections={aiConnections} platformModels={platformModels} />
+                        <ModelPicker cfg={cfgForModels} set={set} aiConnections={aiConnections} platformModels={platformModels} />
                         <div>
                             <label className={label}>System prompt</label>
                             <RefTextarea

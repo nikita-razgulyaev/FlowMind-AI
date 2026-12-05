@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api, refreshSession, setAccessToken, setSessionLostHandler } from "../api/client";
 import type { AppConfig, MeResponse } from "../types/app";
-import { applyServerSettings, clearSettingsCache, setDeploymentDefaults } from "../utils/settings";
+import { applyServerSettings, clearSettingsCache, setCloudOnly, setDeploymentDefaults } from "../utils/settings";
 
 interface AuthState {
     ready: boolean;
@@ -26,6 +26,7 @@ export const useAuth = create<AuthState>((set, get) => ({
             return;
         }
         set({ config });
+        setCloudOnly(config.deployment_mode === "cloud");
         setDeploymentDefaults({ defaultMode: config.default_llm_mode, defaultLocalModel: config.ollama_model });
         if (!config.auth_required || (await refreshSession())) await get().loadMe();
         set({ ready: true });

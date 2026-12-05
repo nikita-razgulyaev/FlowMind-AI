@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { api } from "../api/client";
+import { forgetTour, tourUserKey } from "../utils/tour";
 import { useAuth } from "../store/auth";
 import type { Payment } from "../types/app";
 import AppLayout from "../components/AppLayout";
@@ -75,6 +76,7 @@ function ProfileTab() {
     const deleteAccount = async () => {
         const { error } = await api.deleteAccount(deletePw);
         if (error) return setDeleteErr(error);
+        forgetTour(tourUserKey(me?.user));
         await logout();
         navigate("/");
     };

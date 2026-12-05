@@ -1,3 +1,18 @@
+import { NODE_INFO } from "./glossary";
+
+const TRIGGER_TYPES = ["manual", "telegram_trigger", "email_trigger", "webhook", "schedule"];
+
+/** Читаемый текст результата шага: строка как есть, объект — JSON, пустое — пустая строка. */
+function outputToText(output: unknown): string {
+    if (output === null || output === undefined) return "";
+    if (typeof output === "string") return output.trim();
+    try {
+        return JSON.stringify(output);
+    } catch {
+        return String(output);
+    }
+}
+
 export interface LogEntry {
     node_id: string;
     type: string;
@@ -61,8 +76,14 @@ export function buildLines(
     logs: LogEntry[],
 ): Line[] {
     const lines: Line[] = [];
-    if (triggerInput)
-        lines.push({ who: "Пользователь", text: triggerInput, tone: "user" });
+    // При кнопке «Запустить» вход в запуск пустой, а текст берётся из «Тестового сообщения» триггера — достаём его из результата триггера
+    let userText = triggerInput?.trim() ? triggerInput : "";
+    if (!userText) {
+        const trigger = logs.find((l) => TRIGGER_TYPES.includes(l.type));
+        const out: any = trigger?.output;
+        userText = typeof out === "string" ? out.trim() : typeof out?.input === "string" ? out.input.trim() : "";
+    }
+    if (userText) lines.push({ who: "Пользователь", text: userText, tone: "user" });
 
     for (const log of logs) {
         if (
@@ -122,6 +143,16 @@ export function buildLines(
                 text: String(log.output),
                 tone: "muted",
             });
+        } else if (!TRIGGER_TYPES.includes(log.type)) {
+            // Остальные шаги (нейросеть, обработка текста, письмо, таблица…): показываем, что они вернули
+            const text = outputToText(log.output);
+            if (text) {
+                lines.push({
+                    who: NODE_INFO[log.type]?.label ?? log.node_id,
+                    text,
+                    tone: log.type === "llm" ? "agent" : "muted",
+                });
+            }
         }
     }
     return lines;
