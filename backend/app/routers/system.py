@@ -1,8 +1,10 @@
+import hmac
 import logging
+from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from ..config import settings
 from ..database import async_session
@@ -26,11 +28,7 @@ async def health():
 
 @router.get("/config")
 async def public_config():
-    """Публичные параметры развёртывания — по ним фронтенд решает, что показывать.
-
-    Не зависит жёстко от БД: при сбое отдаём значения из env, чтобы регистрация
-    не показывала «Неизвестная ошибка» из‑за 502/500 на /api/config.
-    """
+    """Публичные параметры развёртывания — по ним фронтенд решает, что показывать."""
     ai_enabled = True
     try:
         async with async_session() as db:
@@ -48,7 +46,65 @@ async def public_config():
         "ollama_model": settings.ollama_model,
         "platform_ai_available": settings.platform_llm_configured and ai_enabled,
         "telegram_mode": settings.effective_telegram_mode,
+        "code_sandbox_allowed": settings.code_sandbox_allowed,
         "languages": ["ru"],
         "feedback_enabled": settings.feedback_on,
         "contacts": settings.contacts,
     }
+
+
+@router.get("/metrics")
+async def metrics(authorization: Optional[str] = Header(default=None)):
+    """Очередь executions, outbox, heartbeats workers. Если METRICS_TOKEN задан — нужен Bearer."""
+    token = (settings.metrics_token or "").strip()
+    if not token and settings.is_cloud:
+        # Метрики раскрывают нагрузку и состояние очереди: в облаке без токена они закрыты
+        raise HTTPException(401, "metrics token required")
+    if token:
+        auth = authorization or ""
+        if not (hmac.compare_digest(auth, f"Bearer {token}") or hmac.compare_digest(auth, token)):
+            raise HTTPException(401, "metrics token required")
+
+    from ..models import Execution, OutboxEvent, WorkerHeartbeat
+
+    data = {
+        "status": "ok",
+        "code_sandbox_allowed": settings.code_sandbox_allowed,
+        "hybrid_worker_enabled": settings.hybrid_worker_enabled,
+        "telegram_mode": settings.effective_telegram_mode,
+    }
+    try:
+        async with async_session() as db:
+            queued = (
+                await db.execute(select(func.count()).select_from(Execution).where(Execution.status == "queued"))
+            ).scalar() or 0
+            running = (
+                await db.execute(select(func.count()).select_from(Execution).where(Execution.status == "running"))
+            ).scalar() or 0
+            pending_outbox = (
+                await db.execute(
+                    select(func.count())
+                    .select_from(OutboxEvent)
+                    .where(OutboxEvent.status == "pending", OutboxEvent.event_type == "execution.queued")
+                )
+            ).scalar() or 0
+            workers = (await db.execute(select(WorkerHeartbeat))).scalars().all()
+            data.update(
+                {
+                    "executions_queued": int(queued),
+                    "executions_running": int(running),
+                    "outbox_execution_queued": int(pending_outbox),
+                    "workers": [
+                        {
+                            "worker_id": w.worker_id,
+                            "last_seen_at": w.last_seen_at.isoformat() if w.last_seen_at else None,
+                        }
+                        for w in workers
+                    ],
+                }
+            )
+    except Exception as exc:
+        log.warning("metrics degraded: %s", exc)
+        data["status"] = "degraded"
+        data["error"] = str(exc)[:200]
+    return data

@@ -1,0 +1,20 @@
+{
+  "name": "@flowmind/integration-sdk",
+  "version": "0.1.0",
+  "description": "Minimum Integration SDK for FlowMind AI (Stage 4)",
+  "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "src",
+    "examples"
+  ],
+  "keywords": [
+    "flowmind",
+    "integration",
+    "sdk"
+  ]
+}

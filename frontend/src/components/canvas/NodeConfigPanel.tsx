@@ -12,6 +12,7 @@ import type { StepIssue } from "../../utils/validateWorkflow";
 import { DataPickerContext, RefInput, RefSelect, RefTextarea } from "./RefFields";
 import RulesEditor, { EMPTY_RULE } from "./RulesEditor";
 import StepTester from "./StepTester";
+import MappingEditor, { mappingRowsToPayload, type MappingRow } from "./MappingEditor";
 
 const LLM_MODELS = {
     local: [
@@ -252,6 +253,51 @@ export default function NodeConfigPanel({
 }: Props) {
     const meta = NODE_META[node.type] ?? NODE_META.print;
     const cfg = node.config || {};
+    const mappingSuggestions = useMemo(() => {
+        try {
+            const nm = buildNames(allNodes as any);
+            const tokens = new Set<string>(["{input}", "{last_result}", "{vars}", "{item}", "{index}"]);
+            for (const id of Object.keys(nm)) {
+                if (id === node.id) continue;
+                tokens.add(`{${id}}`);
+                tokens.add(`{${id}.json}`);
+            }
+            return Array.from(tokens);
+        } catch {
+            return ["{input}"];
+        }
+    }, [allNodes, node.id]);
+
+    /** Paths from last run outputs — lightweight "schema" for mapping chips */
+    const mappingSchemaPaths = useMemo(() => {
+        const paths: string[] = ["{input}"];
+        const walk = (prefix: string, val: unknown, depth: number) => {
+            if (depth > 3 || val == null) return;
+            if (Array.isArray(val)) {
+                if (val.length) walk(`${prefix}[0]`, val[0], depth + 1);
+                return;
+            }
+            if (typeof val === "object") {
+                for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+                    if (k.startsWith("_")) continue;
+                    const p = prefix ? `${prefix}.${k}` : k;
+                    paths.push(`{${p}}`);
+                    walk(p, v, depth + 1);
+                }
+            }
+        };
+        try {
+            for (const [nid, out] of Object.entries(lastOutputs || {})) {
+                if (nid === node.id) continue;
+                paths.push(`{${nid}}`);
+                walk(nid, out, 0);
+            }
+        } catch {
+            /* ignore */
+        }
+        return Array.from(new Set(paths)).slice(0, 60);
+    }, [lastOutputs, node.id]);
+
     const set = (patch: Record<string, any>) => onChange({ ...cfg, ...patch });
     const linkedAsTool = edges.some((e: any) => e.type === "tool" && e.to_node === node.id);
 
@@ -262,6 +308,20 @@ export default function NodeConfigPanel({
     );
 
     const [connections, setConnections] = useState<Connection[]>([]);
+    const [marketPackages, setMarketPackages] = useState<any[]>([]);
+    useEffect(() => {
+        if (node.type !== "integration") return;
+        api.listMarketplacePackages().then(({ data }) => {
+            const items = data?.items || [];
+            setMarketPackages(items);
+            if (!cfg.integration && !cfg.slug && items.length === 1) {
+                const p = items[0];
+                const act = p.actions?.[0]?.key || "";
+                set({ integration: p.slug, action: cfg.action || act });
+            }
+        });
+    }, [node.type]);
+
     // В облачной версии локальные модели (Ollama) недоступны — режим только Cloud.
     const isCloudDeployment = useAuth((st) => st.config?.deployment_mode === "cloud");
     const modes = (isCloudDeployment ? ["cloud"] : ["local", "cloud"]) as ("local" | "cloud")[];
@@ -489,6 +549,41 @@ export default function NodeConfigPanel({
                                 />
                             </div>
                         )}
+                        {cfg.method === "POST" && (
+                            <div>
+                                <label className={label}>body_mapping (JSON-шаблон полей, приоритетнее Body)</label>
+                                <RefTextarea
+                                    value={typeof cfg.body_mapping === "string" ? cfg.body_mapping : (cfg.body_mapping ? JSON.stringify(cfg.body_mapping, null, 2) : "")}
+                                    onChange={(e) => {
+                                        const raw = e.target.value;
+                                        try {
+                                            set({ body_mapping: raw.trim() ? JSON.parse(raw) : undefined });
+                                        } catch {
+                                            set({ body_mapping: raw });
+                                        }
+                                    }}
+                                    rows={4}
+                                    placeholder={'{\n  "email": "{input}",\n  "name": "{set_1.name}"\n}'}
+                                    className={input}
+                                />
+                            </div>
+                        )}
+                        <MappingEditor
+                            suggestions={mappingSuggestions}
+                            schemaPaths={mappingSchemaPaths}
+                            label="input_mapping / body fields"
+                            value={(cfg.input_mapping || cfg.mapping) as any}
+                            onChange={(rows: MappingRow[]) => set({ input_mapping: mappingRowsToPayload(rows), mapping: mappingRowsToPayload(rows) })}
+                            hint="Поля уходят в body при POST, если body_mapping пуст — через mapping."
+                        />
+                        <MappingEditor
+                            suggestions={mappingSuggestions}
+                            schemaPaths={mappingSchemaPaths}
+                            label="output_mapping"
+                            value={cfg.output_mapping as any}
+                            onChange={(rows: MappingRow[]) => set({ output_mapping: mappingRowsToPayload(rows) })}
+                            hint="Переименовать/собрать поля ответа шага."
+                        />
                         <p className="text-xs text-gray-400">
                             Если сервис ответил данными в формате JSON, их можно использовать так: {"{имя_шага.json.поле}"}.
                         </p>
@@ -874,6 +969,221 @@ export default function NodeConfigPanel({
                         <p className="text-xs text-gray-400 mt-1">
                             Дальше доступны как {"{имя_шага.имя}"}.
                         </p>
+                    </div>
+                )}
+
+                {(node.type === "loop" || node.type === "iterator") && (
+                    <div className="space-y-3">
+                        <div>
+                            <label className={label}>Источник items</label>
+                            <RefInput value={cfg.items || cfg.collection || ""} onChange={(e) => set({ items: e.target.value })} placeholder="{list} или JSON" className={input} />
+                        </div>
+                        <div>
+                            <label className={label}>count (если нет items)</label>
+                            <RefInput value={cfg.count ?? ""} onChange={(e) => set({ count: e.target.value })} placeholder="10" className={input} />
+                        </div>
+                        <div>
+                            <label className={label}>max_iterations</label>
+                            <input type="number" value={cfg.max_iterations ?? 100} onChange={(e) => set({ max_iterations: Number(e.target.value) || 100 })} className={input} />
+                        </div>
+                        <div>
+                            <label className={label}>Тело цикла (body nodes)</label>
+                            <div className="max-h-40 space-y-1 overflow-auto rounded-lg border border-gray-200 p-2">
+                                {allNodes.filter((n) => n.id !== node.id).map((n) => {
+                                    const selected = (Array.isArray(cfg.body_node_ids)
+                                        ? cfg.body_node_ids
+                                        : String(cfg.body_node_ids || "").split(",").map((s: string) => s.trim()).filter(Boolean)
+                                    ).includes(n.id);
+                                    return (
+                                        <label key={n.id} className="flex cursor-pointer items-center gap-2 text-xs text-gray-700">
+                                            <input
+                                                type="checkbox"
+                                                checked={selected}
+                                                onChange={() => {
+                                                    const cur = Array.isArray(cfg.body_node_ids)
+                                                        ? [...cfg.body_node_ids]
+                                                        : String(cfg.body_node_ids || "").split(",").map((s: string) => s.trim()).filter(Boolean);
+                                                    const next = selected ? cur.filter((id: string) => id !== n.id) : [...cur, n.id];
+                                                    set({ body_node_ids: next });
+                                                }}
+                                            />
+                                            <span className="font-mono">{n.id}</span>
+                                            <span className="text-gray-400">{n.type}</span>
+                                        </label>
+                                    );
+                                })}
+                                {allNodes.filter((n) => n.id !== node.id).length === 0 && (
+                                    <p className="text-[11px] text-gray-400">Добавьте шаги на холст</p>
+                                )}
+                            </div>
+                            <p className="mt-1 text-[11px] text-gray-400">В теле доступны {"{item}"}, {"{index}"}. Порядок — порядок списка.</p>
+                        </div>
+                    </div>
+                )}
+
+                {(node.type === "merge" || node.type === "join") && (
+                    <div className="space-y-3">
+                        <div>
+                            <label className={label}>branch_node_ids</label>
+                            <input value={Array.isArray(cfg.branch_node_ids) ? cfg.branch_node_ids.join(",") : (cfg.branch_node_ids || "")} onChange={(e) => set({ branch_node_ids: e.target.value })} className={input} />
+                        </div>
+                        <div>
+                            <label className={label}>policy</label>
+                            <select value={cfg.policy || "all"} onChange={(e) => set({ policy: e.target.value })} className={input}>
+                                <option value="all">all</option>
+                                <option value="first">first</option>
+                                <option value="array">array</option>
+                            </select>
+                        </div>
+                    </div>
+                )}
+
+                {(node.type === "wait" || node.type === "delay") && (
+                    <div className="space-y-3">
+                        <div>
+                            <label className={label}>Секунды (≤30 inline, иначе Waiting)</label>
+                            <RefInput value={cfg.seconds ?? ""} onChange={(e) => set({ seconds: e.target.value })} placeholder="5" className={input} />
+                        </div>
+                        <div>
+                            <label className={label}>reason</label>
+                            <input value={cfg.reason || ""} onChange={(e) => set({ reason: e.target.value })} className={input} />
+                        </div>
+                    </div>
+                )}
+
+
+                {node.type === "subworkflow" && (
+                    <div className="space-y-3">
+                        <div>
+                            <label className={label}>workflow_id</label>
+                            <input
+                                value={cfg.workflow_id ?? ""}
+                                onChange={(e) => set({ workflow_id: e.target.value ? Number(e.target.value) || e.target.value : undefined })}
+                                placeholder="12"
+                                className={input}
+                            />
+                        </div>
+                        <div>
+                            <label className={label}>workflow_version_id (опционально)</label>
+                            <input
+                                value={cfg.workflow_version_id || ""}
+                                onChange={(e) => set({ workflow_version_id: e.target.value || undefined })}
+                                className={input}
+                            />
+                        </div>
+                        <MappingEditor
+                            suggestions={mappingSuggestions}
+                            schemaPaths={mappingSchemaPaths}
+                            label="input_mapping → child input"
+                            value={cfg.input_mapping as any}
+                            onChange={(rows: MappingRow[]) => set({ input_mapping: mappingRowsToPayload(rows) })}
+                        />
+                        <p className="text-xs text-gray-400">Дочерний запуск с parent_execution_id. Секреты не копируются в граф.</p>
+                    </div>
+                )}
+
+
+                {node.type === "integration" && (
+                    <div className="space-y-3">
+                        <div>
+                            <label className={label}>Расширение</label>
+                            <select
+                                value={cfg.integration || cfg.slug || ""}
+                                onChange={(e) => {
+                                    const slug = e.target.value;
+                                    const pkg = marketPackages.find((p) => p.slug === slug);
+                                    const first = pkg?.actions?.[0]?.key || "";
+                                    set({ integration: slug, action: cfg.action && pkg?.actions?.some((a: any) => a.key === cfg.action) ? cfg.action : first });
+                                }}
+                                className={input}
+                            >
+                                <option value="">— выберите расширение —</option>
+                                {/* расширение из сценария, которого нет в каталоге, не должно пропадать из списка */}
+                                {(cfg.integration || cfg.slug) && !marketPackages.some((p) => p.slug === (cfg.integration || cfg.slug)) && (
+                                    <option value={cfg.integration || cfg.slug}>{cfg.integration || cfg.slug}</option>
+                                )}
+                                {marketPackages.map((p) => (
+                                    <option key={p.slug} value={p.slug}>
+                                        {p.name || p.slug}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label className={label}>Действие</label>
+                            <select
+                                value={cfg.action || ""}
+                                onChange={(e) => set({ action: e.target.value })}
+                                className={input}
+                            >
+                                <option value="">— выберите действие —</option>
+                                {cfg.action && !(marketPackages.find((p) => p.slug === (cfg.integration || cfg.slug))?.actions || []).some((a: any) => a.key === cfg.action) && (
+                                    <option value={cfg.action}>{cfg.action}</option>
+                                )}
+                                {(marketPackages.find((p) => p.slug === (cfg.integration || cfg.slug))?.actions || []).map((a: any) => (
+                                    <option key={a.key} value={a.key}>
+                                        {a.name || a.key}
+                                    </option>
+                                ))}
+                            </select>
+                            {(marketPackages.find((p) => p.slug === (cfg.integration || cfg.slug))?.actions || []).find((a: any) => a.key === cfg.action)?.description && (
+                                <p className="mt-1 text-xs text-gray-500">
+                                    {(marketPackages.find((p) => p.slug === (cfg.integration || cfg.slug))?.actions || []).find((a: any) => a.key === cfg.action)?.description}
+                                </p>
+                            )}
+                        </div>
+                        <MappingEditor
+                            suggestions={mappingSuggestions}
+                            schemaPaths={mappingSchemaPaths}
+                            label="Данные для действия"
+                            value={cfg.input_mapping as any}
+                            onChange={(rows: MappingRow[]) => set({ input_mapping: mappingRowsToPayload(rows) })}
+                        />
+                        <p className="text-xs text-gray-400">Все расширения собраны в каталоге: «Ещё» → «Маркетплейс».</p>
+                    </div>
+                )}
+
+                {(node.type === "code" || node.type === "function") && (
+                    <div className="space-y-3">
+                        <div>
+                            <label className={label}>Язык</label>
+                            <select
+                                value={cfg.language || "javascript"}
+                                onChange={(e) => set({ language: e.target.value })}
+                                className={input}
+                            >
+                                <option value="javascript">JavaScript</option>
+                                <option value="typescript">TypeScript (упрощённо)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label className={label}>Код</label>
+                            <textarea
+                                value={cfg.code || cfg.source || ""}
+                                onChange={(e) => set({ code: e.target.value, source: e.target.value })}
+                                rows={12}
+                                spellCheck={false}
+                                placeholder={"// input — данные триггера/маппинга, context — выходы шагов\nreturn { ok: true, text: String(input) };"}
+                                className={`${input} font-mono text-xs leading-relaxed`}
+                            />
+                            <p className="text-xs text-gray-400 mt-1">
+                                Исполнение в отдельном процессе Node. Сеть и require запрещены. Проверка — блок «Проверить шаг» ниже.
+                            </p>
+                        </div>
+                        <MappingEditor
+                            suggestions={mappingSuggestions}
+                            schemaPaths={mappingSchemaPaths}
+                            label="input_mapping → input"
+                            value={cfg.input_mapping as any}
+                            onChange={(rows: MappingRow[]) => set({ input_mapping: mappingRowsToPayload(rows) })}
+                        />
+                        <MappingEditor
+                            suggestions={mappingSuggestions}
+                            schemaPaths={mappingSchemaPaths}
+                            label="output_mapping"
+                            value={cfg.output_mapping as any}
+                            onChange={(rows: MappingRow[]) => set({ output_mapping: mappingRowsToPayload(rows) })}
+                        />
                     </div>
                 )}
 
@@ -1265,6 +1575,106 @@ export default function NodeConfigPanel({
                         <TestInputField cfg={cfg} set={set} />
                     </>
                 )}
+                
+                {/* Retry policy (Stage 3 reliability) — для action-нод */}
+                {!["manual", "telegram_trigger", "email_trigger", "webhook", "schedule"].includes(node.type) && (
+                    <details className="rounded-lg border border-gray-200 bg-gray-50">
+                        <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-gray-600">
+                            Retry / надёжность
+                        </summary>
+                        <div className="space-y-2 border-t border-gray-200 p-3">
+                            <div>
+                                <label className={label}>max_attempts</label>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={10}
+                                    value={(cfg.retry_policy || {}).max_attempts ?? 1}
+                                    onChange={(e) =>
+                                        set({
+                                            retry_policy: {
+                                                ...(cfg.retry_policy || {}),
+                                                max_attempts: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                                            },
+                                        })
+                                    }
+                                    className={input}
+                                />
+                            </div>
+                            <div>
+                                <label className={label}>backoff_seconds</label>
+                                <input
+                                    type="number"
+                                    min={0}
+                                    max={300}
+                                    value={(cfg.retry_policy || {}).backoff_seconds ?? 2}
+                                    onChange={(e) =>
+                                        set({
+                                            retry_policy: {
+                                                ...(cfg.retry_policy || {}),
+                                                backoff_seconds: Math.max(0, Number(e.target.value) || 0),
+                                            },
+                                        })
+                                    }
+                                    className={input}
+                                />
+                            </div>
+                            <p className="text-[11px] text-gray-400">
+                                retry_on по умолчанию: timeout, rate_limit, remote_unavailable. Используется Orchestrator.
+                            </p>
+                            <div>
+                                <label className={label}>compensation.type (при failed execution)</label>
+                                <input
+                                    value={(cfg.compensation || {}).type || ""}
+                                    onChange={(e) =>
+                                        set({
+                                            compensation: {
+                                                ...(cfg.compensation || {}),
+                                                type: e.target.value || undefined,
+                                            },
+                                        })
+                                    }
+                                    placeholder="noop | http | custom"
+                                    className={input}
+                                />
+                            </div>
+                            <div>
+                                <label className={label}>compensation.config (JSON)</label>
+                                <textarea
+                                    value={
+                                        typeof (cfg.compensation || {}).config === "string"
+                                            ? (cfg.compensation || {}).config
+                                            : (cfg.compensation || {}).config
+                                              ? JSON.stringify((cfg.compensation || {}).config, null, 2)
+                                              : ""
+                                    }
+                                    onChange={(e) => {
+                                        const raw = e.target.value;
+                                        try {
+                                            set({
+                                                compensation: {
+                                                    ...(cfg.compensation || {}),
+                                                    config: raw.trim() ? JSON.parse(raw) : undefined,
+                                                },
+                                            });
+                                        } catch {
+                                            set({
+                                                compensation: {
+                                                    ...(cfg.compensation || {}),
+                                                    config: raw,
+                                                },
+                                            });
+                                        }
+                                    }}
+                                    rows={3}
+                                    placeholder='{"url":"https://..."}'
+                                    className={input}
+                                />
+                            </div>
+                        </div>
+                    </details>
+                )}
+
                 <StepTester key={node.id} node={node} lastOutputs={lastOutputs} defaultInput={cfg.test_input || lastInput} />
             </div>
         </div>

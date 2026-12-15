@@ -1,0 +1,11 @@
+{
+  "slug": "vk-api",
+  "name": "VK API",
+  "version": "0.1.0",
+  "sdkVersion": "0.1",
+  "auth": [{ "type": "access_token", "fields": ["access_token"] }],
+  "actions": [
+    { "key": "wall_post", "name": "Пост на стену", "description": "wall.post" },
+    { "key": "messages_send", "name": "Сообщение", "description": "messages.send" }
+  ]
+}

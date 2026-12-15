@@ -5,6 +5,8 @@ export interface AppSettings {
     defaultLocalModel: string;
     defaultCloudModel: string;
     defaultTemperature: number;
+    /** Присылать письмо, когда кто-то просит доступ к вашему сценарию */
+    notifyEmail: boolean;
 }
 
 const KEY = "flowmind_settings";
@@ -15,6 +17,7 @@ let defaults: AppSettings = {
     defaultLocalModel: "qwen2.5",
     defaultCloudModel: "",
     defaultTemperature: 0.3,
+    notifyEmail: true,
 };
 
 /** В облачной версии локальные модели недоступны: сохранённый ранее режим Local не должен попадать в новые шаги. */

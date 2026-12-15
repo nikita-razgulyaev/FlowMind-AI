@@ -1,4 +1,8 @@
 import type { Workflow, Connection } from "../types/workflow";
+import type { AppNotification } from "../types/notifications";
+import type {
+    HistoryData, PublicWorkflow, SharedWithMe, SharingData, Visibility,
+} from "../types/collab";
 import type {
     AiChatMessage, AppConfig, CardInput, FeedbackInput, FeedbackItem, FeedbackStatus, FeedbackType, MeResponse, Payment, Period, Plan,
     Quote, Subscription, User,
@@ -19,6 +23,10 @@ let onSessionLost: (() => void) | null = null;
 
 export function setAccessToken(token: string | null) {
     accessToken = token;
+}
+
+export function getAccessToken(): string | null {
+    return accessToken;
 }
 
 export function setSessionLostHandler(handler: () => void) {
@@ -114,7 +122,22 @@ class ApiClient {
     getConfig() { return request<AppConfig>("/config"); }
 
     login(email: string, password: string) {
-        return request<{ access_token: string; user: User }>("/auth/login", json("POST", { email, password }));
+        return request<{ access_token?: string; user?: User; mfa_required?: boolean; mfa_token?: string }>(
+            "/auth/login",
+            json("POST", { email, password })
+        );
+    }
+    loginMfa(mfaToken: string, code: string) {
+        return request<{ access_token: string; user: User }>("/auth/login/mfa", json("POST", { mfa_token: mfaToken, code }));
+    }
+    setup2fa() {
+        return request<{ secret: string; otpauth_url: string; enabled: boolean }>("/auth/2fa/setup", json("POST"));
+    }
+    confirm2fa(code: string) {
+        return request<{ ok: boolean; totp_enabled: boolean; recovery_codes?: string[] }>("/auth/2fa/confirm", json("POST", { code }));
+    }
+    disable2fa(password: string, code: string) {
+        return request<{ ok: boolean; totp_enabled: boolean }>("/auth/2fa/disable", json("POST", { password, code }));
     }
     register(email: string, password: string, name: string) {
         return request<{ verification_required: boolean; dev_link?: string | null; access_token?: string; user?: User }>(
@@ -174,6 +197,149 @@ class ApiClient {
     }
     getWebhookUrl(id: number) { return request<{ url: string }>(`/workflows/${id}/webhook-url`); }
     createFromTemplate(templateName: string) { return request<Workflow>(`/workflows/from-template/${templateName}`, json("POST")); }
+    publishWorkflow(id: number, versionId?: string, message?: string) {
+        return request<Workflow>(`/workflows/${id}/publish`, json("POST", { version_id: versionId, message }));
+    }
+    // ---- история, ветки ----
+    getHistory(id: number, branchId?: string) {
+        return request<HistoryData>(`/workflows/${id}/history${branchId ? `?branch_id=${encodeURIComponent(branchId)}` : ""}`);
+    }
+    commitWorkflow(id: number, message: string) { return request<any>(`/workflows/${id}/commits`, json("POST", { message })); }
+    checkoutVersion(id: number, versionId: string, discardChanges = false) {
+        return request<Workflow>(`/workflows/${id}/checkout`, json("POST", { version_id: versionId, discard_changes: discardChanges }));
+    }
+    discardChanges(id: number) { return request<Workflow>(`/workflows/${id}/discard-changes`, json("POST")); }
+    createBranch(id: number, name: string, fromVersionId?: string) {
+        return request<Workflow>(`/workflows/${id}/branches`, json("POST", { name, from_version_id: fromVersionId }));
+    }
+    switchBranch(id: number, branchId: string) { return request<Workflow>(`/workflows/${id}/branches/${branchId}/switch`, json("POST")); }
+    deleteBranch(id: number, branchId: string) { return request<{ ok: boolean }>(`/workflows/${id}/branches/${branchId}`, json("DELETE")); }
+    // ---- доступ и совместная работа ----
+    getSharing(id: number) { return request<SharingData>(`/workflows/${id}/sharing`); }
+    setSharing(id: number, visibility: Visibility) { return request<SharingData>(`/workflows/${id}/sharing`, json("PUT", { visibility })); }
+    rotateShareLink(id: number) { return request<SharingData>(`/workflows/${id}/sharing/rotate`, json("POST")); }
+    addCollaborator(id: number, email: string, role: "editor" | "viewer") {
+        return request<SharingData>(`/workflows/${id}/collaborators`, json("POST", { email, role }));
+    }
+    setCollaboratorRole(id: number, userId: number, role: "editor" | "viewer") {
+        return request<SharingData>(`/workflows/${id}/collaborators/${userId}`, json("PUT", { role }));
+    }
+    removeCollaborator(id: number, userId: number) { return request<SharingData>(`/workflows/${id}/collaborators/${userId}`, json("DELETE")); }
+    approveAccess(id: number, requestId: number, role: "editor" | "viewer" = "editor") {
+        return request<SharingData>(`/workflows/${id}/access-requests/${requestId}/approve`, json("POST", { role }));
+    }
+    denyAccess(id: number, requestId: number) { return request<SharingData>(`/workflows/${id}/access-requests/${requestId}/deny`, json("POST")); }
+    // ---- уведомления ----
+    listNotifications(limit = 30, beforeId?: number) {
+        return request<{ items: AppNotification[]; unread: number }>(`/notifications?limit=${limit}${beforeId ? `&before_id=${beforeId}` : ""}`);
+    }
+    unreadNotifications() { return request<{ unread: number }>("/notifications/unread-count"); }
+    markNotificationRead(id: number) { return request<{ unread: number }>(`/notifications/${id}/read`, json("POST")); }
+    markAllNotificationsRead() { return request<{ unread: number }>("/notifications/read-all", json("POST")); }
+    sharedWithMe() { return request<SharedWithMe[]>("/workflows/shared-with-me"); }
+    getPublicWorkflow(publicId: string, key?: string | null) {
+        return request<PublicWorkflow>(`/public/workflows/${encodeURIComponent(publicId)}${key ? `?key=${encodeURIComponent(key)}` : ""}`);
+    }
+    requestEditAccess(publicId: string, key: string | null | undefined, message: string) {
+        return request<{ ok: boolean }>(`/public/workflows/${encodeURIComponent(publicId)}/access-request${key ? `?key=${encodeURIComponent(key)}` : ""}`, json("POST", { message }));
+    }
+    forkPublicWorkflow(publicId: string, key?: string | null) {
+        return request<{ id: number; name: string }>(`/public/workflows/${encodeURIComponent(publicId)}/fork${key ? `?key=${encodeURIComponent(key)}` : ""}`, json("POST"));
+    }
+    getWorkflowVersion(workflowId: number, versionId: string) {
+        return request<any>(`/workflows/${workflowId}/versions/${versionId}`);
+    }
+    restoreWorkflowVersion(workflowId: number, versionId: string) {
+        return request<Workflow>(`/workflows/${workflowId}/versions/${versionId}/restore`, json("POST"));
+    }
+    listWorkflowVersions(id: number) {
+        return request<{
+            workflow_id: number;
+            versions: Array<Record<string, unknown>>;
+            schema_version: string;
+        }>(`/workflows/${id}/versions`);
+    }
+    compileSimple(body: { steps: any[]; name?: string; description?: string; save?: boolean }) {
+        return request<any>("/simple/compile", json("POST", body));
+    }
+    simpleFromGraph(nodes: any[], edges: any[]) {
+        return request<{ steps: any[] }>("/simple/from-graph", json("POST", { nodes, edges }));
+    }
+    getWorkflowSimple(id: number) {
+        return request<{ steps: any[]; workflow_id: number }>(`/workflows/${id}/simple`);
+    }
+        presenceHeartbeat(workflowId: number, name?: string) {
+        return request<{ viewers: Array<{ user_id: number; name: string; email: string }>; ttl_seconds: number }>(
+            "/presence/heartbeat",
+            json("POST", { workflow_id: workflowId, name })
+        );
+    }
+    presenceLeave(workflowId: number) {
+        return request<{ ok: boolean }>("/presence/leave", json("POST", { workflow_id: workflowId }));
+    }
+    listMarketplacePackages() {
+        return request<{ items: any[]; count: number }>("/marketplace/packages");
+    }
+    getMarketplacePackage(slug: string) {
+        return request<any>(`/marketplace/packages/${encodeURIComponent(slug)}`);
+    }
+    validateMarketplaceManifest(manifest: Record<string, unknown>) {
+        return request<{ valid: boolean; errors: any[]; warnings: any[] }>("/marketplace/validate", json("POST", { manifest }));
+    }
+    listMyVariables() {
+        return request<{ organization_id: string; workspace_id?: string; project_id?: string; items: any[] }>("/variables/mine");
+    }
+    upsertMyVariable(body: { key: string; value?: unknown; scope?: string; is_secret?: boolean; description?: string }) {
+        return request<any>("/variables/mine", json("POST", body));
+    }
+    deleteVariable(id: string, organizationId: string) {
+        return request<{ ok: boolean }>(`/variables/${id}?organization_id=${encodeURIComponent(organizationId)}`, json("DELETE"));
+    }
+    listTestCases(workflowId: number) {
+        return request<{ items: any[] }>(`/workflows/${workflowId}/test-cases`);
+    }
+    createTestCase(workflowId: number, body: Record<string, unknown>) {
+        return request<any>(`/workflows/${workflowId}/test-cases`, json("POST", body));
+    }
+    updateTestCase(workflowId: number, caseId: string, body: Record<string, unknown>) {
+        return request<any>(`/workflows/${workflowId}/test-cases/${caseId}`, json("PUT", body));
+    }
+    deleteTestCase(workflowId: number, caseId: string) {
+        return request<{ ok: boolean }>(`/workflows/${workflowId}/test-cases/${caseId}`, json("DELETE"));
+    }
+    runTestCase(workflowId: number, caseId: string) {
+        return request<any>(`/workflows/${workflowId}/test-cases/${caseId}/run`, json("POST", {}));
+    }
+    runAllTestCases(workflowId: number) {
+        return request<any>(`/workflows/${workflowId}/test-cases/run-all`, json("POST", {}));
+    }
+    listDlq() {
+        return request<{ items: any[] }>("/dlq");
+    }
+    replayExecution(executionId: number, body?: Record<string, unknown>) {
+        return request<any>(`/executions/${executionId}/replay`, json("POST", body || {}));
+    }
+    resumeExecution(executionId: number) {
+        return request<any>(`/executions/${executionId}/resume`, json("POST", {}));
+    }
+    compensateExecution(executionId: number) {
+        return request<any>(`/executions/${executionId}/compensate`, json("POST", {}));
+    }
+        exportWorkflow(id: number) {
+        return request<Record<string, unknown>>(`/workflows/${id}/export`);
+    }
+    importWorkflow(document: Record<string, unknown>, name?: string) {
+        return request<Workflow>("/workflows/import", json("POST", { document, name }));
+    }
+    validateWorkflowGraph(id: number, body?: { nodes?: unknown[]; edges?: unknown[]; use_stored?: boolean }) {
+        return request<{
+            valid: boolean;
+            errors: unknown[];
+            warnings: unknown[];
+            recommendations: unknown[];
+            summary?: Record<string, number>;
+        }>(`/workflows/${id}/validate`, json("POST", body || { use_stored: true }));
+    }
     getExecutions(workflowId?: number) {
         return request<any[]>(`/executions${workflowId ? `?workflow_id=${workflowId}` : ""}`);
     }

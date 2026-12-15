@@ -9,11 +9,43 @@ services:
       DEPLOYMENT_MODE: cloud
       DATABASE_URL: postgresql://flowmind:${POSTGRES_PASSWORD}@db:5432/flowmind
       PUBLIC_BASE_URL: https://${DOMAIN}
+      HYBRID_WORKER_ENABLED: "true"
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
     # порт наружу не публикуется — трафик идёт через Caddy
+    # HEALTHCHECK берётся из Dockerfile (/api/health)
+
+  worker:
+    build: .
+    env_file: .env.prod
+    command: ["python", "worker_main.py"]
+    healthcheck:
+      # у воркера нет HTTP-порта: он жив, если недавно отмечался в базе
+      test: ["CMD", "python", "healthcheck_worker.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    environment:
+      DEPLOYMENT_MODE: cloud
+      DATABASE_URL: postgresql://flowmind:${POSTGRES_PASSWORD}@db:5432/flowmind
+      HYBRID_WORKER_ENABLED: "true"
+      HYBRID_WORKER_ID: worker-1
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Cloud: Telegram = webhook (TELEGRAM_MODE=auto). telegram-worker не нужен.
+  # Self-hosted без публичного URL: TELEGRAM_MODE=polling + TELEGRAM_WORKER_EXTERNAL=true на app.
+  # telegram-worker:
+  #   build: .
+  #   command: ["python", "telegram_worker_main.py"]
+  #   environment:
+  #     TELEGRAM_MODE: polling
+  #     DATABASE_URL: postgresql://flowmind:${POSTGRES_PASSWORD}@db:5432/flowmind
 
   db:
     image: postgres:16-alpine
@@ -30,6 +62,25 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Ежедневная копия базы (pg_dump) в том backups; хранится BACKUP_KEEP_DAYS дней (по умолчанию 14).
+  # Восстановление: docs/guide/operations.md. Копируйте том backups и на другой сервер — копия на том же диске не спасёт от его потери.
+  backup:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: flowmind
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: flowmind
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./deploy/backup.sh:/backup.sh:ro
+      - backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
   caddy:
     image: caddy:2-alpine
     ports:
@@ -42,10 +93,12 @@ services:
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
-      - app
+      app:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   pgdata:
+  backups:
   caddy-data:
   caddy-config:

@@ -431,3 +431,23 @@ FlowMind-AI/
 ## Автопереключение встроенной модели AI
 
 Встроенный AI работает по цепочке: основная модель (первая в `PLATFORM_LLM_PROVIDERS`), затем остальные по порядку. Переключение происходит при сбое на стороне провайдера: недоступность сервера, таймаут, ответы 5xx, 429 (лимит), 401/402/403 (ключ или оплата), 404 и нечитаемый ответ. Ошибки самого запроса (400, 413, 422) не переключаются: другая модель их не исправит. Упавший провайдер откладывается на `PLATFORM_LLM_COOLDOWN_SECONDS` (при повторных сбоях пауза растёт до 10 минут), чтобы следующие запросы не ждали его таймаут. Суточный лимит запросов считается один раз на запрос, а не на попытку. Подключения пользователей (его собственный ключ) не переключаются на модели платформы. В админ-панели показано число запасных моделей.
+
+
+## Этапы ядра FlowMind AI (архитектура)
+
+### Этап 3 — Control Flow + Data
+- Mapping/expressions (`app/services/expressions.py`)
+- Condition / Router / Loop / Merge / Subworkflow
+- Validation Errors/Warnings/Recommendations + `POST /api/workflows/{id}/validate`
+- Variables org/workspace/project + resolve в execution context
+- Replay API `POST /api/executions/{id}/replay`
+- Simple Mode prep: тот же nodes/edges (`simple_mode.py`)
+
+### Этап 4 — Developer / SDK / IO
+
+Сводка API: [`docs/STAGE_3_4_API.md`](docs/STAGE_3_4_API.md).
+- Code node (`code` / `function`): исполнение в **отдельном Node-процессе** (`code_sandbox.py`), не в API
+- Integration SDK minimum: `packages/integration-sdk`
+- Import/Export без секретов: `GET .../export`, `POST .../import`, `schema_version`
+- Audit: `app/services/audit.py` (publish, import, export, replay)
+- UI Developer Mode: **минимальный** — согласовать экраны до крупной вёрстки

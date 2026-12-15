@@ -22,7 +22,7 @@ interface PaletteTab {
     groups: PaletteGroup[];
 }
 
-const TABS: PaletteTab[] = [
+export const TABS: PaletteTab[] = [
     {
         id: "triggers",
         groups: [
@@ -50,6 +50,11 @@ const TABS: PaletteTab[] = [
                 items: ["condition", "switch", "keyword_switch"],
             },
             {
+                label: "Циклы и ожидание",
+                items: ["loop", "merge", "wait"],
+                dropdown: true,
+            },
+            {
                 label: "Текст и данные",
                 items: ["text_transform", "text_assemble", "text_input", "set"],
                 dropdown: true,
@@ -67,7 +72,15 @@ const TABS: PaletteTab[] = [
             { label: "Календарь", items: ["google_calendar_create_event"] },
         ],
     },
+    {
+        id: "developer",
+        groups: [{ label: "Код", items: ["code"] }, { label: "Вложенные", items: ["subworkflow"] }, { label: "Интеграции", items: ["integration"] }],
+    },
 ];
+
+/** Общий вид кнопок палитры: свой аккуратный фокус вместо тёмной рамки браузера */
+const PALETTE_BUTTON =
+    "flex flex-col items-center gap-1 py-1 rounded-md hover:bg-gray-200/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400";
 
 const BUBBLE_WIDTH = 256;
 const BUBBLE_MARGIN = 8;
@@ -186,7 +199,7 @@ function ToolButton({
                 onClick={() => onAdd(type)}
                 aria-label={`Добавить шаг: ${info.label}`}
                 data-tour={`add-${type}`}
-                className="flex flex-col items-center gap-1 w-[92px] py-1 rounded-md hover:bg-gray-200/70 active:bg-gray-300/70"
+                className={`${PALETTE_BUTTON} w-[92px] active:bg-gray-300/70`}
             >
                 <span
                     className={`flex items-center justify-center w-8 h-8 rounded-lg ${meta.badge}`}
@@ -218,29 +231,38 @@ function DropdownGroup({
         const close = (e: MouseEvent) => {
             if (!ref.current?.contains(e.target as Node)) setOpen(false);
         };
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") setOpen(false);
+        };
         document.addEventListener("mousedown", close);
-        return () => document.removeEventListener("mousedown", close);
+        document.addEventListener("keydown", onKey);
+        return () => {
+            document.removeEventListener("mousedown", close);
+            document.removeEventListener("keydown", onKey);
+        };
     }, [open]);
 
     return (
         <div ref={ref} className="relative">
             <button
                 onClick={() => setOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={open}
                 title="Нажмите, чтобы выбрать шаг из списка"
-                className={`flex flex-col items-center gap-1 w-[92px] py-1 rounded-md hover:bg-gray-200/70 ${open ? "bg-gray-200/70" : ""}`}
+                className={`${PALETTE_BUTTON} min-w-[92px] px-2 ${open ? "bg-gray-200/70" : ""}`}
             >
                 <span
                     className={`flex items-center justify-center w-8 h-8 rounded-lg ${first.badge}`}
                 >
                     <Icon className="w-5 h-5" />
                 </span>
-                <span className="flex items-center whitespace-nowrap text-[11px] leading-tight text-gray-700">
+                <span className="max-w-[120px] text-center text-[11px] leading-tight text-gray-700">
                     {group.label}
-                    <ChevronDown className="w-3 h-3 ml-0.5" />
+                    <ChevronDown className={`ml-0.5 inline h-3 w-3 align-[-2px] transition-transform ${open ? "rotate-180" : ""}`} />
                 </span>
             </button>
             {open && (
-                <div className="absolute left-0 top-full mt-1 z-30 w-[300px] rounded-lg border border-gray-200 bg-white py-1 shadow-xl">
+                <div role="menu" className="absolute left-0 top-full mt-1 z-30 w-[300px] rounded-lg border border-gray-200 bg-white py-1 shadow-xl">
                     {group.items.map((type) => {
                         const meta = NODE_META[type];
                         const info = NODE_INFO[type];
@@ -248,6 +270,7 @@ function DropdownGroup({
                         return (
                             <button
                                 key={type}
+                                role="menuitem"
                                 onClick={() => {
                                     onAdd(type);
                                     setOpen(false);

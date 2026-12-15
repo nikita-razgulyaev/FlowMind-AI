@@ -139,6 +139,23 @@ export default function Settings() {
                                 <span>Свободнее</span>
                             </div>
                         </div>
+
+                        {isCloud && (
+                            <label className="flex cursor-pointer items-start gap-3">
+                                <input
+                                    type="checkbox"
+                                    checked={settings.notifyEmail !== false}
+                                    onChange={(e) => set({ notifyEmail: e.target.checked })}
+                                    className="mt-1"
+                                />
+                                <span>
+                                    <span className="block text-sm font-medium text-gray-800">Письма о запросах доступа</span>
+                                    <span className="block text-xs text-gray-500">
+                                        Когда кто-то просит разрешить редактировать ваш сценарий, мы пришлём письмо (не чаще раза в 10 минут). В колокольчике запросы видны всегда.
+                                    </span>
+                                </span>
+                            </label>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-3 mt-5">

@@ -1,0 +1,22 @@
+{
+  "slug": "hello-world",
+  "name": "Hello World",
+  "version": "0.1.0",
+  "sdkVersion": "0.1",
+  "auth": [],
+  "actions": [
+    {
+      "key": "greet",
+      "name": "Приветствие",
+      "description": "Возвращает приветствие по имени",
+      "input": {
+        "name": "string"
+      },
+      "output": {
+        "message": "string"
+      }
+    }
+  ],
+  "example": true,
+  "description": "Демонстрационный пакет для разработчиков расширений"
+}

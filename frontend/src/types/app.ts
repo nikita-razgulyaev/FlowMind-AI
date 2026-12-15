@@ -59,6 +59,7 @@ export interface User {
     email_verified: boolean;
     is_local: boolean;
     created_at: string;
+    totp_enabled?: boolean;
 }
 
 export interface PlanLimits {

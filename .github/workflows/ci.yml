@@ -1,25 +1,70 @@
 name: CI
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
 
 jobs:
   backend:
     runs-on: ubuntu-latest
-    defaults: { run: { working-directory: backend } }
+    # Облачный набор — это сам SaaS (биллинг, изоляция пользователей, 2FA): без него CI пропускает больше половины тестов
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [local, cloud]
+    name: backend (${{ matrix.mode }})
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: flowmind
+          POSTGRES_PASSWORD: flowmind
+          POSTGRES_DB: flowmind_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U flowmind -d flowmind_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      TEST_MODE: ${{ matrix.mode }}
+      DATABASE_URL: postgresql+asyncpg://flowmind:flowmind@localhost:5432/flowmind_test
+      SECRET_KEY: ci-secret-key-not-for-production-0123456789
+      DEPLOYMENT_MODE: ${{ matrix.mode }}
+      DEMO_MODE: "true"
+      PAYMENT_PROVIDER: mock
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install -r requirements-dev.txt
-      - run: TEST_MODE=cloud python -m pytest -q
-      - run: TEST_MODE=local python -m pytest -q
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt || pip install pytest pytest-asyncio httpx
+      - name: Pytest (default markers, no ai)
+        run: PYTHONPATH=. pytest -q --tb=line
+      - name: Smoke stage 3–6
+        run: PYTHONPATH=. python scripts/smoke_stage3_6.py
 
   frontend:
     runs-on: ubuntu-latest
-    defaults: { run: { working-directory: frontend } }
+    defaults:
+      run:
+        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci
-      - run: npm test
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci || npm install
       - run: npm run build
+      - run: npm test

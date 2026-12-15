@@ -158,11 +158,15 @@ async def refresh_tokens(provider: str, cfg: dict) -> dict | None:
         data["client_secret"] = fam["secret"]()
     else:
         auth = (fam["id"](), fam["secret"]())
-    async with _client() as client:
-        r = await client.post(fam["token"](), data=data, auth=auth)
-    if r.status_code != 200 or "access_token" not in r.json():
+    try:
+        async with _client() as client:
+            r = await client.post(fam["token"](), data=data, auth=auth)
+        body = r.json() if r.status_code == 200 else {}
+    except Exception:
+        return "temporary"                                     # сеть недоступна или ответ не JSON — это сбой, а не отзыв доступа
+    if r.status_code != 200 or not isinstance(body, dict) or "access_token" not in body:
         return "temporary" if r.status_code >= 500 else None   # сбой сервиса — не считаем доступ отозванным
-    return _normalize(family, r.json(), cfg)
+    return _normalize(family, body, cfg)
 
 
 def is_expired(cfg: dict, leeway: int = 60) -> bool:

@@ -16,7 +16,11 @@ export function useGraphHistory(
     nodes: Node[],
     edges: Edge[],
     apply: (nodes: Node[], edges: Edge[]) => void,
+    /** При совместной работе отмена вернула бы и чужие правки, поэтому её отключают, пока в сценарии есть другие участники */
+    enabled: boolean = true,
 ) {
+    const enabledRef = useRef(enabled);
+    enabledRef.current = enabled;
     const past = useRef<Snapshot[]>([]);
     const future = useRef<Snapshot[]>([]);
     const latest = useRef<Snapshot>({ nodes, edges });
@@ -34,6 +38,7 @@ export function useGraphHistory(
     }, []);
 
     const undo = useCallback(() => {
+        if (!enabledRef.current) return;
         const previous = past.current.pop();
         if (!previous) return;
         future.current.push(latest.current);
@@ -41,6 +46,7 @@ export function useGraphHistory(
     }, []);
 
     const redo = useCallback(() => {
+        if (!enabledRef.current) return;
         const next = future.current.pop();
         if (!next) return;
         past.current.push(latest.current);

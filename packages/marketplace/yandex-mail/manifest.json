@@ -1,0 +1,10 @@
+{
+  "slug": "yandex-mail",
+  "name": "Yandex Mail (IMAP/SMTP via HTTP helper)",
+  "version": "0.1.0",
+  "sdkVersion": "0.1",
+  "auth": [{ "type": "app_password", "fields": ["email", "password"] }],
+  "actions": [
+    { "key": "send_smtp_info", "name": "Параметры SMTP", "description": "Возвращает рекомендуемые SMTP-настройки" }
+  ]
+}

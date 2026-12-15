@@ -153,6 +153,9 @@ class Settings(BaseSettings):
 
     # --- Telegram ---
     telegram_mode: str = "auto"               # auto | webhook | polling | off
+    # Если true — long polling только во внешнем telegram_worker_main, API poller не стартует
+    telegram_worker_external: bool = False
+
 
     # --- Google OAuth ---
     google_client_id: str = ""
@@ -174,6 +177,28 @@ class Settings(BaseSettings):
     max_execution_seconds: int = 120
     max_nodes_per_workflow: int = 60
     max_parallel_executions_per_user: int = 3
+    # Stage 4: Code node — отдельный процесс Node, не API
+    code_sandbox_enabled: bool = True
+    # Cloud: Code-узел выключен, пока явно CODE_SANDBOX_ALLOW_IN_CLOUD=true (карта §4)
+    code_sandbox_allow_in_cloud: bool = False
+    code_sandbox_timeout_seconds: int = 15
+    code_sandbox_max_output_chars: int = 100_000
+    code_node_max_source_chars: int = 50_000
+    redis_url: str = ""  # redis://... — общий rate limit на несколько инстансов
+    sentry_dsn: str = ""
+    # Предыдущие ключи шифрования (через запятую) для ротации ENCRYPTION_KEY
+    encryption_key_previous: str = ""
+    metrics_token: str = ""  # Bearer для /api/metrics; в облаке без токена метрики закрыты
+    collab_enabled: bool = True              # живое совместное редактирование; отключите, если нет привязки участников к одной копии сервера
+    marketplace_show_examples: bool = False  # показывать в каталоге демонстрационные пакеты (для разработчиков расширений)
+    mock_payment_delay_seconds: float = 10.0  # имитация оплаты: сколько платёж «в обработке» (0 — сразу успешно, нужно тестам)
+
+    # Stage 6 prep: Hybrid Worker — отдельный процесс забирает outbox execution.queued
+    # API при hybrid_worker_enabled=true только ставит в очередь; иначе start_in_background как раньше.
+    hybrid_worker_enabled: bool = False
+    hybrid_worker_id: str = "worker-1"
+    hybrid_worker_poll_seconds: float = 2.0
+    hybrid_worker_batch_size: int = 10
 
     # --- контакты и обратная связь ---
     feedback_enabled: Optional[bool] = None   # по умолчанию: включено в cloud, выключено в local
@@ -186,6 +211,14 @@ class Settings(BaseSettings):
     @property
     def is_cloud(self) -> bool:
         return self.deployment_mode.strip().lower() == "cloud"
+
+    @property
+    def code_sandbox_allowed(self) -> bool:
+        if not self.code_sandbox_enabled:
+            return False
+        if self.is_cloud and not self.code_sandbox_allow_in_cloud:
+            return False
+        return True
 
     @property
     def is_local(self) -> bool:
@@ -283,6 +316,22 @@ class Settings(BaseSettings):
         if vk := parse_support_vk(self.support_vk):
             result["vk"] = vk
         return result
+
+    @property
+    def fatal_config_problems(self) -> list[str]:
+        """Небезопасные настройки облака: с ними сервис не должен стартовать (в локальном режиме проверка не нужна)."""
+        if not self.is_cloud:
+            return []
+        problems = []
+        key = (self.secret_key or "").strip()
+        if key == "dev-insecure-change-me" or len(key) < 32:
+            problems.append("SECRET_KEY: задайте случайную строку от 32 символов (python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
+        if not (self.public_base_url or "").strip():
+            problems.append("PUBLIC_BASE_URL: нужен для вебхуков, OAuth и возврата с оплаты")
+        # Фиктивная оплата допустима при локальной разработке (адрес http://localhost), но не на боевом домене с https
+        if self.payment_provider == "mock" and not self.demo_mode and (self.public_base_url or "").strip().lower().startswith("https://"):
+            problems.append("PAYMENT_PROVIDER=mock на боевом адресе без DEMO_MODE: платежи были бы фиктивными")
+        return problems
 
     @property
     def contacts_problems(self) -> list[str]:

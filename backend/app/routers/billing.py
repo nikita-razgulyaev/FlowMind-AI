@@ -1,6 +1,6 @@
 import asyncio
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -66,7 +66,20 @@ async def _own_payment(db: AsyncSession, user: User, payment_id: int) -> Payment
     p = await db.get(Payment, payment_id)
     if not p or p.user_id != user.id:
         raise HTTPException(404, "Payment not found")
+    await _complete_mock_if_due(db, p)
     return p
+
+
+async def _complete_mock_if_due(db: AsyncSession, p: Payment) -> None:
+    """Имитация оплаты не зависит от фоновой задачи: срок хранится в платеже, поэтому после перезапуска сервера платёж не зависнет."""
+    due = (p.meta or {}).get("mock_complete_at")
+    if p.provider != "mock" or p.status != "pending" or not due:
+        return
+    if utcnow().isoformat() < due:
+        return
+    method_id, label = (p.meta or {}).get("pm", [None, None])
+    await billing.finalize_success(db, p, method_id, label)
+    await db.refresh(p)
 
 
 @router.get("/billing/payments/{payment_id}")
@@ -210,6 +223,18 @@ async def _complete_mock_payment_later(payment_id: int, method_id: str | None, l
         pass
 
 
+async def _schedule_mock_success(db: AsyncSession, p: Payment, method_id: str | None, label: str | None) -> None:
+    delay = max(0.0, float(settings.mock_payment_delay_seconds))
+    due = utcnow() + timedelta(seconds=delay)
+    p.meta = {**(p.meta or {}), "pm": [method_id, label], "mock_scheduled": True, "mock_complete_at": due.isoformat()}
+    await db.commit()
+    if delay <= 0:
+        await billing.finalize_success(db, p, method_id, label)
+    else:
+        asyncio.create_task(_complete_mock_payment_later(p.id, method_id, label, delay))
+    await db.refresh(p)
+
+
 @router.post("/billing/mock/{payment_id}/pay")
 async def mock_pay_endpoint(payment_id: int, card: CardIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     _require_mock()
@@ -222,10 +247,7 @@ async def mock_pay_endpoint(payment_id: int, card: CardIn, user: User = Depends(
     p.meta = {**(p.meta or {}), "card": {"brand": mock_pay.card_brand(number), "last4": number[-4:]}}      # номер целиком не храним
     if status == "succeeded":
         # Не дублируем оплату: оставляем pending и через 10 с переводим в paid + выдаём подписку
-        p.meta = {**(p.meta or {}), "pm": [method_id, label], "mock_scheduled": True}
-        await db.commit()
-        await db.refresh(p)
-        asyncio.create_task(_complete_mock_payment_later(p.id, method_id, label, 10.0))
+        await _schedule_mock_success(db, p, method_id, label)
     elif status == "requires_action":
         p.status = "requires_action"
         p.meta = {**p.meta, "pm": [method_id, label]}
@@ -249,10 +271,7 @@ async def mock_confirm_3ds(payment_id: int, data: ThreeDsIn, user: User = Depend
     if data.approve:
         method_id, label = (p.meta or {}).get("pm", [None, None])
         p.status = "pending"
-        p.meta = {**(p.meta or {}), "pm": [method_id, label], "mock_scheduled": True}
-        await db.commit()
-        await db.refresh(p)
-        asyncio.create_task(_complete_mock_payment_later(p.id, method_id, label, 10.0))
+        await _schedule_mock_success(db, p, method_id, label)
     else:
         p.status, p.failure_reason = "failed", "3-D Secure не пройден"
         await db.commit()

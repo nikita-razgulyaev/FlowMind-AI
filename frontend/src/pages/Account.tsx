@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { api } from "../api/client";
+import { api } from "../api/client"
 import { forgetTour, tourUserKey } from "../utils/tour";
 import { useAuth } from "../store/auth";
 import type { Payment } from "../types/app";
@@ -50,6 +50,11 @@ function ProfileTab() {
     const navigate = useNavigate();
     const { me, loadMe, logout } = useAuth();
     const [name, setName] = useState(me?.user.name ?? "");
+    const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauth_url: string } | null>(null);
+    const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+    const [totpCode, setTotpCode] = useState("");
+    const [totpMsg, setTotpMsg] = useState<string | null>(null);
+
     const [profileMsg, setProfileMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
     const [pw, setPw] = useState({ current: "", next: "" });
     const [pwMsg, setPwMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -101,6 +106,80 @@ function ProfileTab() {
                     <Button type="submit" variant="secondary">{t("account.changePassword")}</Button>
                 </form>
             </Card>
+            
+            <Card className="p-6 md:col-span-2">
+                <h2 className="font-semibold mb-2">Двухфакторная аутентификация (2FA)</h2>
+                <p className="text-sm text-gray-500 mb-3">
+                    {me?.user?.totp_enabled
+                        ? "2FA включена. Для отключения нужны пароль и код из приложения."
+                        : "Рекомендуем Google Authenticator / Aegis. Сначала «Настроить», затем введите код подтверждения."}
+                </p>
+                {totpMsg && <p className="text-sm text-gray-600 mb-2">{totpMsg}</p>}
+                {totpSetup && (
+                    <div className="mb-3 rounded border border-gray-200 bg-gray-50 p-3 text-xs">
+                        <div className="flex flex-col sm:flex-row gap-3 items-start">
+                            <img
+                                src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(totpSetup.otpauth_url)}`}
+                                alt="QR для 2FA"
+                                width={160}
+                                height={160}
+                                className="rounded border border-gray-200 bg-white"
+                            />
+                            <div className="min-w-0 flex-1">
+                                <p className="text-gray-600 mb-1">Отсканируйте QR в Google Authenticator / Aegis или введите секрет вручную.</p>
+                                <p className="font-mono break-all mb-1">Секрет: {totpSetup.secret}</p>
+                            </div>
+                        </div>
+                        <Field label="Код подтверждения" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} className="mt-2" />
+                        <Button
+                            className="mt-2"
+                            onClick={async () => {
+                                const { data, error } = await api.confirm2fa(totpCode);
+                                if (error) setTotpMsg(String(error));
+                                else {
+                                    setTotpMsg("2FA включена. Сохраните recovery-коды в надёжном месте.");
+                                    setTotpSetup(null);
+                                    if (data?.recovery_codes) setRecoveryCodes(data.recovery_codes);
+                                    await loadMe();
+                                }
+                            }}
+                        >
+                            Подтвердить и включить
+                        </Button>
+                    </div>
+                )}
+                {recoveryCodes && recoveryCodes.length > 0 && (
+                    <div className="mb-3 rounded border border-amber-200 bg-amber-50 p-3 text-xs">
+                        <p className="font-medium text-amber-900 mb-1">Recovery-коды (показываются один раз)</p>
+                        <ul className="font-mono grid grid-cols-2 gap-1">
+                            {recoveryCodes.map((c) => (
+                                <li key={c}>{c}</li>
+                            ))}
+                        </ul>
+                        <button type="button" className="mt-2 text-amber-800 underline" onClick={() => setRecoveryCodes(null)}>
+                            Скрыть
+                        </button>
+                    </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                    {!me?.user?.totp_enabled && (
+                        <Button
+                            variant="secondary"
+                            onClick={async () => {
+                                const { data, error } = await api.setup2fa();
+                                if (error) setTotpMsg(String(error));
+                                else if (data) {
+                                    setTotpSetup({ secret: data.secret, otpauth_url: data.otpauth_url });
+                                    setTotpMsg("Отсканируйте otpauth URL или введите секрет вручную");
+                                }
+                            }}
+                        >
+                            Настроить 2FA
+                        </Button>
+                    )}
+                </div>
+            </Card>
+
             <Card className="p-6 md:col-span-2 border-red-200">
                 <h2 className="font-semibold text-red-700">{t("account.dangerZone")}</h2>
                 <p className="text-sm text-gray-500 mt-1">{t("account.deleteWarning")}</p>

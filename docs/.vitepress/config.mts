@@ -41,6 +41,7 @@ export default defineConfig({
                     { text: "Данные между шагами", link: "/guide/data-between-steps" },
                     { text: "Проверка сценария и шага", link: "/guide/checking" },
                     { text: "ИИ-помощник", link: "/guide/ai-assistant" },
+                    { text: "История, ветки и доступ", link: "/guide/versions-and-sharing" },
                     { text: "Готовые шаблоны", link: "/guide/templates" },
                 ],
             },

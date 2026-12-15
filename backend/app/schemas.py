@@ -25,6 +25,8 @@ class WorkflowCreate(BaseModel):
     nodes: List[WorkflowNode]
     edges: List[WorkflowEdge]
     is_active: bool = False           # новый сценарий выключен, пока его явно не включат
+    # Optimistic concurrency: клиент шлёт updated_at с последнего GET/PUT
+    expected_updated_at: Optional[datetime] = None
 
 
 class WorkflowResponse(WorkflowCreate):
@@ -33,6 +35,15 @@ class WorkflowResponse(WorkflowCreate):
     is_ai: bool = False
     has_telegram_trigger: bool = False
     created_at: datetime
+    updated_at: Optional[datetime] = None
+    draft_version_id: Optional[str] = None
+    published_version_id: Optional[str] = None
+    current_branch_id: Optional[str] = None
+    public_id: Optional[str] = None
+    visibility: str = "private"
+    my_role: str = "owner"          # owner | editor: ваша роль в этом сценарии
+    # не эхо expected_* обратно
+    expected_updated_at: Optional[datetime] = Field(default=None, exclude=True)
 
 
 class ConnectionCreate(BaseModel):

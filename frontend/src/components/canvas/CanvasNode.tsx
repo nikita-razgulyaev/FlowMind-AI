@@ -24,6 +24,12 @@ import {
     ScanText,
     Tags,
     TextQuote,
+    Code2,
+    Repeat,
+    Merge,
+    Timer,
+    Boxes,
+    Plug,
     AlertTriangle,
     Check,
     Loader2,
@@ -38,6 +44,9 @@ export interface NodeRunState {
 
 /** Краткий статус выполнения нод по id; null — запуска нет. Передаётся контекстом, чтобы не попадать в сохраняемые данные нод. */
 export const RunProgressContext = createContext<Record<string, NodeRunState> | null>(null);
+
+/** Какие шаги сейчас выбраны другими участниками (живое редактирование): шаг → кто и каким цветом. */
+export const RemoteSelectionContext = createContext<Record<string, { name: string; color: string }[]>>({});
 
 function formatDuration(ms: number | null): string {
     if (ms === null) return "";
@@ -73,7 +82,7 @@ export function parseKeywordCategories(raw: unknown): string[] {
 /** Выходные ветки ноды: Condition — true/false, Switch — cases + default. */
 export function getBranches(type: string, config: Record<string, any>): string[] {
     if (type === "condition") return ["true", "false"];
-    if (type === "switch") return [...parseCases(config.cases), "default"];
+    if (type === "switch" || type === "router") return [...parseCases(config.cases), "default"];
     if (type === "keyword_switch") return [...parseKeywordCategories(config.rules), String(config.default_label || "другое").trim()];
     return [];
 }
@@ -100,6 +109,17 @@ export const MINIMAP_COLORS: Record<string, string> = {
     set: "#14b8a6",
     text_input: "#64748b",
     print: "#6b7280",
+    code: "#8b5cf6",
+    function: "#8b5cf6",
+    loop: "#d946ef",
+    iterator: "#d946ef",
+    merge: "#06b6d4",
+    join: "#06b6d4",
+    wait: "#78716c",
+    delay: "#78716c",
+    router: "#f59e0b",
+    subworkflow: "#6366f1",
+    integration: "#0d9488",
 };
 
 export function branchColor(label: string): string {
@@ -233,6 +253,72 @@ export const NODE_META: Record<
         badge: "bg-teal-100 text-teal-700",
         ring: "border-teal-200",
     },
+    code: {
+        label: "Код (JS/TS)",
+        icon: Code2,
+        badge: "bg-violet-100 text-violet-700",
+        ring: "border-violet-200",
+    },
+    function: {
+        label: "Код (JS/TS)",
+        icon: Code2,
+        badge: "bg-violet-100 text-violet-700",
+        ring: "border-violet-200",
+    },
+    loop: {
+        label: "Цикл",
+        icon: Repeat,
+        badge: "bg-fuchsia-100 text-fuchsia-700",
+        ring: "border-fuchsia-200",
+    },
+    iterator: {
+        label: "Цикл",
+        icon: Repeat,
+        badge: "bg-fuchsia-100 text-fuchsia-700",
+        ring: "border-fuchsia-200",
+    },
+    merge: {
+        label: "Объединение",
+        icon: Merge,
+        badge: "bg-cyan-100 text-cyan-700",
+        ring: "border-cyan-200",
+    },
+    join: {
+        label: "Объединение",
+        icon: Merge,
+        badge: "bg-cyan-100 text-cyan-700",
+        ring: "border-cyan-200",
+    },
+    wait: {
+        label: "Ожидание",
+        icon: Timer,
+        badge: "bg-stone-100 text-stone-700",
+        ring: "border-stone-200",
+    },
+    delay: {
+        label: "Ожидание",
+        icon: Timer,
+        badge: "bg-stone-100 text-stone-700",
+        ring: "border-stone-200",
+    },
+    router: {
+        label: "Router",
+        icon: Split,
+        badge: "bg-amber-100 text-amber-700",
+        ring: "border-amber-200",
+    },
+    subworkflow: {
+        label: "Subworkflow",
+        icon: Boxes,
+        badge: "bg-indigo-100 text-indigo-700",
+        ring: "border-indigo-200",
+    },
+    integration: {
+        label: "Integration",
+        icon: Plug,
+        badge: "bg-teal-100 text-teal-700",
+        ring: "border-teal-200",
+    },
 };
 
 // Понятные русские названия берутся из единого словаря подсказок
@@ -264,7 +350,7 @@ const OPERATION_LABELS: Record<string, string> = {
     now: "текущие дата и время",
 };
 
-function preview(type: string, config: Record<string, any>): string {
+export function preview(type: string, config: Record<string, any>): string {
     switch (type) {
         case "telegram_trigger":
             return config.connection_id ? "входящее сообщение бота" : "выберите бота";
@@ -313,6 +399,32 @@ function preview(type: string, config: Record<string, any>): string {
                 : "Не указана таблица";
         case "google_calendar_create_event":
             return config.summary || "Не заполнено название события";
+        case "code":
+        case "function": {
+            const firstLine = String(config.code ?? config.source ?? "").split("\n").find((l) => l.trim()) ?? "";
+            return firstLine ? `${config.language === "ts" ? "TS" : "JS"}: ${firstLine.trim()}` : "Напишите код шага";
+        }
+        case "loop":
+        case "iterator": {
+            const list = config.items ?? config.collection;
+            if (list) return `по элементам: ${list}`;
+            return config.count ? `повторить ${config.count} раз` : "укажите, что перебирать";
+        }
+        case "merge":
+        case "join":
+            return config.policy === "any" ? "ждёт первую готовую ветку" : "ждёт все ветки";
+        case "wait":
+        case "delay": {
+            const sec = Number(config.seconds);
+            if (!sec) return "укажите время ожидания";
+            return sec >= 60 ? `ждать ${Math.round((sec / 60) * 10) / 10} мин` : `ждать ${sec} с`;
+        }
+        case "subworkflow":
+            return config.workflow_id ? `сценарий №${config.workflow_id}` : "выберите вложенный сценарий";
+        case "integration": {
+            const slug = config.integration || config.slug;
+            return slug ? `${slug}${config.action ? ` · ${config.action}` : ""}` : "выберите расширение";
+        }
         default:
             return "";
     }
@@ -332,6 +444,7 @@ export default function CanvasNode({ id, type, data, selected }: NodeProps) {
     const isAgent = type === "agent";
     const runState = useContext(RunProgressContext)?.[id];
     const badge = runState ? RUN_BADGE[runState.status] : null;
+    const remote = useContext(RemoteSelectionContext)[id];
     const branches = getBranches(type as string, config);
     const updateNodeInternals = useUpdateNodeInternals();
     useEffect(() => {
@@ -343,7 +456,17 @@ export default function CanvasNode({ id, type, data, selected }: NodeProps) {
             className={`relative w-64 rounded-xl border-2 bg-white shadow-sm transition-all ${
                 selected ? "border-blue-400 shadow-md" : meta.ring
             } ${badge?.ring ?? ""}`}
+            style={remote?.length ? { boxShadow: `0 0 0 3px ${remote[0].color}` } : undefined}
         >
+            {remote?.length ? (
+                <span
+                    className="absolute -top-3 left-3 z-10 max-w-[10rem] truncate rounded-md px-1.5 py-0.5 text-[10px] font-medium text-white shadow"
+                    style={{ background: remote[0].color }}
+                    title={remote.map((r) => r.name).join(", ")}
+                >
+                    {remote.map((r) => r.name).join(", ")}
+                </span>
+            ) : null}
             {runState && (
                 <span
                     className={`absolute -top-2.5 right-3 z-10 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shadow ${badge!.pill}`}

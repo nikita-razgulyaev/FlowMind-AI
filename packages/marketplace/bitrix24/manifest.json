@@ -1,0 +1,12 @@
+{
+  "slug": "bitrix24",
+  "name": "Bitrix24",
+  "version": "0.1.0",
+  "sdkVersion": "0.1",
+  "auth": [{ "type": "webhook_url", "fields": ["webhook_url"] }],
+  "actions": [
+    { "key": "crm_lead_add", "name": "Создать лид", "description": "crm.lead.add" },
+    { "key": "crm_deal_list", "name": "Список сделок", "description": "crm.deal.list" },
+    { "key": "raw", "name": "Любой REST method", "description": "method + params" }
+  ]
+}

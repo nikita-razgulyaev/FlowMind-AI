@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, Loader2, Trash2, X, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, Loader2, Trash2, X, XCircle, RotateCcw } from "lucide-react";
+import { api } from "../../api/client";
 import {
     buildLines,
     extractTriggerInput,
@@ -148,6 +149,48 @@ export default function ChatLogPanel({ executions, focusId, onClear, onClose }: 
                         </button>
                         {isOpen && (
                             <div className="space-y-1.5 px-4 pb-2 pl-10">
+                                <div className="flex gap-2 pb-1">
+                                    <button
+                                        type="button"
+                                        className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                                        onClick={async (e) => {
+                                            e.stopPropagation();
+                                            const { error } = await api.replayExecution(ex.id);
+                                            if (error) alert(String(error));
+                                            else alert("Replay запущен");
+                                        }}
+                                    >
+                                        <RotateCcw className="h-3 w-3" /> Replay
+                                    </button>
+                                    {(ex.status === "waiting" || ex.status === "Waiting") && (
+                                        <button
+                                            type="button"
+                                            className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                                            onClick={async (e) => {
+                                                e.stopPropagation();
+                                                const { error } = await api.resumeExecution(ex.id);
+                                                if (error) alert(String(error));
+                                                else alert("Resume отправлен");
+                                            }}
+                                        >
+                                            Resume
+                                        </button>
+                                    )}
+                                    {(ex.status === "failed" || ex.status === "Failed" || ex.status === "partially_completed") && (
+                                        <button
+                                            type="button"
+                                            className="inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
+                                            onClick={async (e) => {
+                                                e.stopPropagation();
+                                                const { data, error } = await api.compensateExecution(ex.id);
+                                                if (error) alert(String(error));
+                                                else alert(`Compensation: ${data?.compensation?.status || "planned"} (${(data?.compensation?.plan || []).length} steps)`);
+                                            }}
+                                        >
+                                            Compensate
+                                        </button>
+                                    )}
+                                </div>
                                 {lines.length === 0 && <p className="text-xs text-gray-400">Нет данных</p>}
                                 {lines.map((line, i) => (
                                     <div key={i} className="text-xs">

@@ -82,6 +82,10 @@ async def delete_account(data: DeleteAccountIn, response: Response, user: User =
         await db.execute(delete(model).where(model.user_id == user.id))
     await db.execute(update(Payment).where(Payment.user_id == user.id).values(user_id=None))   # платежи остаются для учёта
     await db.execute(update(Feedback).where(Feedback.user_id == user.id).values(user_id=None, email="", name=""))   # отзывы остаются, но обезличиваются
+    # Личные организации (рабочие пространства, проекты, переменные) удаляются вместе с аккаунтом; общие, где есть другие участники, остаются
+    from ..models import Organization, OrganizationMembership
+    shared = select(OrganizationMembership.organization_id).where(OrganizationMembership.user_id != user.id)
+    await db.execute(delete(Organization).where(Organization.created_by == user.id, Organization.id.not_in(shared)))
     await db.delete(user)
     await db.commit()
     response.delete_cookie(COOKIE, path=COOKIE_PATH)
@@ -95,7 +99,7 @@ async def get_settings(user: User = Depends(get_current_user)):
 
 @router.put("/settings")
 async def put_settings(data: Dict[str, Any], user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    allowed = {"defaultMode", "defaultLocalModel", "defaultCloudModel", "defaultTemperature", "theme", "language"}
+    allowed = {"defaultMode", "defaultLocalModel", "defaultCloudModel", "defaultTemperature", "theme", "language", "notifyEmail"}
     clean = {k: v for k, v in data.items() if k in allowed}
     user.settings = clean
     await db.commit()

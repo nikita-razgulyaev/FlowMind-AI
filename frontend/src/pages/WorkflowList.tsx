@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Search, Trash2, Users } from "lucide-react";
 import { api } from "../api/client";
 import type { Workflow } from "../types/workflow";
 import EditorSidebar from "../components/canvas/EditorSidebar";
 import { NODE_META } from "../components/canvas/CanvasNode";
+import type { SharedWithMe } from "../types/collab";
+import { pathFromIdOrLink } from "../utils/openById";
+import NotificationBell from "../components/NotificationBell";
+import { useAuth } from "../store/auth";
 
 export default function WorkflowList() {
     const navigate = useNavigate();
@@ -13,10 +17,22 @@ export default function WorkflowList() {
     const [selected, setSelected] = useState<Set<number>>(new Set());
     const [confirmOpen, setConfirmOpen] = useState(false);
     const [deleting, setDeleting] = useState(false);
+    const isCloud = useAuth((st) => st.config?.deployment_mode === "cloud");
+    const [shared, setShared] = useState<SharedWithMe[]>([]);
+    const [openId, setOpenId] = useState("");
+    const [openIdError, setOpenIdError] = useState(false);
 
     useEffect(() => {
         load();
+        api.sharedWithMe().then(({ data }) => data && setShared(data));
     }, []);
+
+    const openById = (e: React.FormEvent) => {
+        e.preventDefault();
+        const path = pathFromIdOrLink(openId);
+        setOpenIdError(!path);
+        if (path) navigate(path);
+    };
 
     const load = async () => {
         setIsLoading(true);
@@ -77,6 +93,7 @@ export default function WorkflowList() {
                             </p>
                         </div>
                         <div className="flex items-center gap-2">
+                            {isCloud && <NotificationBell />}
                             {selected.size > 0 && (
                                 <button
                                     onClick={() => setConfirmOpen(true)}
@@ -94,6 +111,21 @@ export default function WorkflowList() {
                             </button>
                         </div>
                     </div>
+
+                    <form onSubmit={openById} className="mb-6 flex items-center gap-2">
+                        <div className="relative max-w-sm flex-1">
+                            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                            <input
+                                value={openId}
+                                onChange={(e) => { setOpenId(e.target.value); setOpenIdError(false); }}
+                                placeholder="Открыть по ID или ссылке"
+                                aria-label="Открыть сценарий по ID или ссылке"
+                                className={`w-full rounded-lg border bg-white py-2 pl-9 pr-3 text-sm ${openIdError ? "border-red-400" : "border-gray-300"}`}
+                            />
+                        </div>
+                        <button type="submit" className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Открыть</button>
+                        {openIdError && <span className="text-xs text-red-600">Не похоже на ID сценария</span>}
+                    </form>
 
                     {isLoading ? (
                         <p className="text-sm text-gray-400">Загрузка...</p>
@@ -207,6 +239,23 @@ export default function WorkflowList() {
                                 );
                             })}
                         </div>
+                    )}
+
+                    {shared.length > 0 && (
+                        <section className="mt-10" aria-label="Доступные мне сценарии">
+                            <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-900"><Users className="h-5 w-5 text-gray-500" /> Доступны мне</h2>
+                            <div className="space-y-2">
+                                {shared.map((w) => (
+                                    <Link key={w.id} to={`/workflow/${w.id}`} className="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-3 hover:border-indigo-300">
+                                        <span className="min-w-0">
+                                            <span className="block truncate text-sm font-medium text-gray-900">{w.name}</span>
+                                            <span className="block truncate text-xs text-gray-500">Владелец: {w.owner}</span>
+                                        </span>
+                                        <span className="shrink-0 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">{w.role === "editor" ? "Редактор" : "Зритель"}</span>
+                                    </Link>
+                                ))}
+                            </div>
+                        </section>
                     )}
                 </div>
             </div>

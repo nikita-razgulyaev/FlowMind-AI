@@ -22,7 +22,8 @@ COOKIE_PATH = "/api/auth"
 
 def user_dto(u: User) -> dict:
     return {"id": u.id, "email": u.email, "name": u.name, "role": u.role, "email_verified": u.email_verified,
-            "is_local": u.is_local, "created_at": u.created_at}
+            "is_local": u.is_local, "created_at": u.created_at,
+            "totp_enabled": bool(getattr(u, "totp_enabled", False))}
 
 
 def _set_cookie(response: Response, token: str) -> None:
@@ -36,6 +37,12 @@ async def issue_session(db: AsyncSession, user: User, request: Request, response
                         expires_at=utcnow() + timedelta(days=settings.refresh_token_days),
                         user_agent=request.headers.get("user-agent", "")[:250]))
     user.last_login_at = utcnow()
+    # Тихая иерархия для уже существующих пользователей (миграция при логине)
+    try:
+        from ..services.hierarchy import ensure_user_hierarchy_and_migrate
+        await ensure_user_hierarchy_and_migrate(db, user)
+    except Exception:
+        pass
     await db.commit()
     _set_cookie(response, raw)
     return {"access_token": create_access_token(user.id), "user": user_dto(user)}
@@ -89,10 +96,20 @@ async def register(data: RegisterIn, request: Request, response: Response, db: A
     db.add(Subscription(user_id=user.id, plan_code="free"))
     await db.commit()
 
+    # Тихая иерархия Organization → Workspace → Project
+    from ..services.hierarchy import ensure_user_hierarchy_and_migrate
+    await ensure_user_hierarchy_and_migrate(db, user)
+    await db.commit()
+
     if not user.email_verified:
         link = await _send_token_email(db, user, "verify")
         return {"verification_required": True, "dev_link": link}
     return {"verification_required": False, **(await issue_session(db, user, request, response))}
+
+
+class LoginMfaIn(BaseModel):
+    mfa_token: str
+    code: str = Field(min_length=6, max_length=16)   # TOTP — 6 цифр, код восстановления — XXXX-XXXX
 
 
 @router.post("/login")
@@ -106,6 +123,62 @@ async def login(data: LoginIn, request: Request, response: Response, db: AsyncSe
         raise HTTPException(403, detail={"code": "user_blocked", "message": "Аккаунт заблокирован"})
     if settings.require_email_verification and not user.email_verified:
         raise HTTPException(403, detail={"code": "email_not_verified", "message": "Подтвердите email — письмо отправлено при регистрации"})
+    # 2FA
+    if getattr(user, "totp_enabled", False) and user.totp_secret:
+        from ..security import create_mfa_token
+        mfa_token = create_mfa_token(user.id, expires_minutes=5)
+        return {"mfa_required": True, "mfa_token": mfa_token, "user": {"email": user.email, "totp_enabled": True}}
+    # optional one-shot code in password flow via extra field if schema allows
+    code = getattr(data, "totp_code", None)
+    if code and user.totp_secret:
+        from ..services.totp import verify_totp
+        from ..security import decrypt_value
+        secret = decrypt_value(user.totp_secret) or user.totp_secret
+        if not verify_totp(secret, str(code)):
+            raise HTTPException(401, detail={"code": "bad_totp", "message": "Неверный код 2FA"})
+    return await issue_session(db, user, request, response)
+
+
+@router.post("/login/mfa")
+async def login_mfa(data: LoginMfaIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
+    """Второй шаг входа: mfa_token + TOTP code."""
+    from ..services.totp import match_step
+    from ..security import decrypt_value, decode_mfa_token
+    uid = decode_mfa_token(data.mfa_token)
+    if not uid:
+        raise HTTPException(401, detail={"code": "bad_mfa_token", "message": "Сессия 2FA истекла, войдите снова"})
+    user = await db.get(User, uid)
+    if not user or not user.is_active or not user.totp_enabled or not user.totp_secret:
+        raise HTTPException(401, detail={"code": "bad_mfa_token", "message": "2FA недоступна"})
+    # Лимит считаем до проверки кода и по пользователю тоже (не только по IP): иначе 6 цифр перебираются с разных адресов
+    login_limiter.check(f"mfa:{user.id}", "Слишком много попыток 2FA, подождите несколько минут")
+    login_limiter.check(f"{client_ip(request)}:mfa:{user.id}", "Слишком много попыток 2FA")
+    secret = decrypt_value(user.totp_secret) or user.totp_secret
+    step = match_step(secret, data.code)
+    ok = False
+    if step is not None:
+        if step <= (user.totp_last_step or 0):
+            raise HTTPException(401, detail={"code": "totp_reused", "message": "Этот код уже использован — дождитесь следующего"})
+        user.totp_last_step = step
+        ok = True
+    used_recovery = False
+    if not ok:
+        # recovery code (XXXX-XXXX or continuous)
+        from ..security import verify_password
+        code_norm = data.code.strip().upper().replace(" ", "")
+        if "-" not in code_norm and len(code_norm) == 8:
+            code_norm = f"{code_norm[:4]}-{code_norm[4:]}"
+        hashes = list(user.totp_recovery_codes or [])
+        for i, h in enumerate(hashes):
+            if verify_password(code_norm, h):
+                ok = True
+                used_recovery = True
+                hashes.pop(i)
+                user.totp_recovery_codes = hashes
+                break
+    if not ok:
+        raise HTTPException(401, detail={"code": "bad_totp", "message": "Неверный код 2FA"})
+    await db.commit()
     return await issue_session(db, user, request, response)
 
 
@@ -195,3 +268,66 @@ async def reset_password(data: ResetIn, db: AsyncSession = Depends(get_db)):
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
     await db.commit()
     return {"ok": True}
+
+
+
+class TotpConfirmIn(BaseModel):
+    code: str = Field(min_length=6, max_length=16)   # TOTP — 6 цифр, код восстановления — XXXX-XXXX
+
+
+class TotpDisableIn(BaseModel):
+    password: str
+    code: str = Field(min_length=6, max_length=16)   # TOTP — 6 цифр, код восстановления — XXXX-XXXX
+
+
+@router.post("/2fa/setup")
+async def totp_setup(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Генерирует секрет (ещё не включён, пока не confirm)."""
+    from ..services.totp import generate_secret, provisioning_uri
+    from ..security import encrypt_value
+    if user.totp_enabled:
+        raise HTTPException(400, detail={"code": "already_enabled", "message": "2FA уже включена"})
+    secret = generate_secret()
+    user.totp_secret = encrypt_value(secret)
+    user.totp_enabled = False
+    await db.commit()
+    return {
+        "secret": secret,
+        "otpauth_url": provisioning_uri(secret, user.email),
+        "enabled": False,
+    }
+
+
+@router.post("/2fa/confirm")
+async def totp_confirm(data: TotpConfirmIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from ..services.totp import match_step, generate_recovery_codes
+    from ..security import decrypt_value, hash_password
+    if not user.totp_secret:
+        raise HTTPException(400, detail={"code": "no_setup", "message": "Сначала вызовите /2fa/setup"})
+    secret = decrypt_value(user.totp_secret) or user.totp_secret
+    login_limiter.check(f"mfa-confirm:{user.id}", "Слишком много попыток, подождите несколько минут")
+    step = match_step(secret, data.code)
+    if step is None:
+        raise HTTPException(400, detail={"code": "bad_totp", "message": "Неверный код — проверьте время на устройстве"})
+    user.totp_last_step = step  # код, которым включили 2FA, повторно для входа не годится
+    plain_codes = generate_recovery_codes(8)
+    user.totp_recovery_codes = [hash_password(c) for c in plain_codes]
+    user.totp_enabled = True
+    await db.commit()
+    return {"ok": True, "totp_enabled": True, "recovery_codes": plain_codes}
+
+
+@router.post("/2fa/disable")
+async def totp_disable(data: TotpDisableIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from ..services.totp import verify_totp
+    from ..security import decrypt_value
+    if not verify_password(data.password, user.password_hash):
+        raise HTTPException(401, detail={"code": "bad_credentials", "message": "Неверный пароль"})
+    if user.totp_enabled and user.totp_secret:
+        secret = decrypt_value(user.totp_secret) or user.totp_secret
+        if not verify_totp(secret, data.code):
+            raise HTTPException(401, detail={"code": "bad_totp", "message": "Неверный код 2FA"})
+    user.totp_enabled = False
+    user.totp_secret = None
+    await db.commit()
+    return {"ok": True, "totp_enabled": False}

@@ -83,6 +83,10 @@ async def seed_local_user(db: AsyncSession) -> User:
     for model in (Workflow, Execution, Connection):
         await db.execute(update(model).where(model.user_id.is_(None)).values(user_id=user.id))
     await db.commit()
+    # Тихая иерархия + миграция Workflow на project + начальные версии
+    from .services.hierarchy import ensure_user_hierarchy_and_migrate
+    await ensure_user_hierarchy_and_migrate(db, user)
+    await db.commit()
     return user
 
 
@@ -104,6 +108,9 @@ async def seed_admin(db: AsyncSession) -> None:
         user.role = "admin"
         await db.commit()
     await ensure_subscription(db, user)
+    from .services.hierarchy import ensure_user_hierarchy_and_migrate
+    await ensure_user_hierarchy_and_migrate(db, user)
+    await db.commit()
 
 
 async def run_seed(db: AsyncSession) -> None:

@@ -142,8 +142,7 @@ export function buildLines(
                 who: `Print (${log.node_id})`,
                 text: String(log.output),
                 tone: "muted",
-            });
-        } else if (!TRIGGER_TYPES.includes(log.type)) {
+            });} else if (!TRIGGER_TYPES.includes(log.type)) {
             // Остальные шаги (нейросеть, обработка текста, письмо, таблица…): показываем, что они вернули
             const text = outputToText(log.output);
             if (text) {

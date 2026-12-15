@@ -22,7 +22,17 @@ export interface WorkflowNode {
         | "google_sheets_append"
         | "google_calendar_create_event"
         | "file_read"
-        | "file_write";
+        | "file_write"
+        | "loop"
+        | "iterator"
+        | "merge"
+        | "join"
+        | "wait"
+        | "delay"
+        | "subworkflow"
+        | "code"
+        | "function"
+        | "integration";
     config: Record<string, any>;
     position?: { x: number; y: number } | null;
 }
@@ -45,6 +55,12 @@ export interface Workflow {
     is_ai?: boolean;
     has_telegram_trigger?: boolean;
     created_at: string;
+    updated_at?: string;
+    my_role?: "owner" | "editor";
+    public_id?: string | null;
+    visibility?: "private" | "link" | "public";
+    current_branch_id?: string | null;
+    published_version_id?: string | null;
 }
 
 export interface Execution {

@@ -1,3 +1,4 @@
+import PublicWorkflowPage from "./pages/PublicWorkflowPage";
 import { useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./store/auth";
@@ -51,6 +52,7 @@ export default function App() {
                 <Route path="/forgot-password" element={<ForgotPassword />} />
                 <Route path="/reset-password" element={<ResetPassword />} />
                 <Route path="/verify-email" element={<VerifyEmail />} />
+                <Route path="/p/:publicId" element={<PublicWorkflowPage />} />
                 <Route path="/pricing" element={<Pricing />} />
                 <Route path="/contacts" element={<Contacts />} />
 

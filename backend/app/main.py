@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import settings
 from .database import async_session
 from .migrations import run_migrations
-from .routers import admin, ai, auth, billing, connections, feedback, me, system, telegram, webhooks, workflows
+from .routers import admin, ai, auth, billing, connections, feedback, me, system, telegram, webhooks, workflows, variables, testing, simple_mode, marketplace, presence, schedules, history, sharing, collab_ws, notifications
 from .seed import run_seed
 from .services.maintenance import scheduler_loop
 from .services.telegram_service import poller
@@ -19,9 +19,27 @@ from .services.telegram_service import poller
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("flowmind")
 
+# Optional Sentry (SENTRY_DSN)
+if getattr(settings, "sentry_dsn", None) and settings.sentry_dsn.strip():
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.fastapi import FastApiIntegration
+        sentry_sdk.init(dsn=settings.sentry_dsn.strip(), integrations=[FastApiIntegration()], traces_sample_rate=0.05)
+        log.info("Sentry enabled")
+    except Exception:
+        log.warning("Sentry DSN set but sentry-sdk not installed or failed to init", exc_info=True)
+
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    problems = settings.fatal_config_problems
+    if problems:
+        for problem in problems:
+            log.error("Небезопасная конфигурация: %s", problem)
+        raise RuntimeError("Облачный режим не запущен из-за настроек: " + "; ".join(problems))
+    if settings.is_cloud and not (settings.metrics_token or "").strip():
+        log.warning("METRICS_TOKEN не задан — /api/metrics закрыт; задайте токен для мониторинга")
     # Миграции и seed не должны убивать весь процесс: на Render free Postgres
     # иногда недоступна при cold start — лучше отдать 503 на /health, чем 502 на всё.
     for attempt in range(1, 6):
@@ -47,8 +65,10 @@ async def lifespan(app: FastAPI):
     for name in settings.contacts_problems:
         log.warning("%s задан, но не распознан (проверьте формат) — значение игнорируется", name)
     scheduler = asyncio.create_task(scheduler_loop())
-    if settings.effective_telegram_mode == "polling":
+    if settings.effective_telegram_mode == "polling" and not settings.telegram_worker_external:
         poller.start()
+    elif settings.effective_telegram_mode == "polling" and settings.telegram_worker_external:
+        log.info("Telegram polling: внешний процесс (TELEGRAM_WORKER_EXTERNAL=true)")
     log.info("FlowMind AI запущен: режим=%s, авторизация=%s, оплата=%s, telegram=%s",
              settings.deployment_mode, settings.auth_required, settings.payment_provider, settings.effective_telegram_mode)
     yield
@@ -80,7 +100,7 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-for module in (system, auth, me, workflows, webhooks, connections, billing, telegram, admin, ai, feedback):
+for module in (system, auth, me, sharing, history, collab_ws, notifications, workflows, webhooks, connections, billing, telegram, admin, ai, feedback, variables, testing, simple_mode, marketplace, presence, schedules):
     app.include_router(module.router, prefix="/api")
 
 

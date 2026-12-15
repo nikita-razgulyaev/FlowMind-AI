@@ -39,7 +39,7 @@ def update(update_id, text="Привет", chat_id=555, username="ivan"):
                                                   "from": {"id": chat_id, "username": username, "first_name": "Иван"}}}
 
 
-def wait_for(fn, timeout=3.0):
+def wait_for(fn, timeout=6.0):
     end = time.time() + timeout
     while time.time() < end:
         value = fn()
@@ -47,6 +47,14 @@ def wait_for(fn, timeout=3.0):
             return value
         time.sleep(0.05)
     return None
+
+
+def wait_finished(session, timeout=10.0):
+    """Запуски пользователя, когда хотя бы один уже завершился (а не просто появился со статусом running)."""
+    def finished():
+        items = session.get("/executions").json()
+        return items if any(e.get("status") != "running" for e in items) else None
+    return wait_for(finished, timeout)
 
 
 def hook(client, conn_id, upd, secret=None):
@@ -71,7 +79,7 @@ def test_telegram_webhook_registration_and_trigger(client, fake_net):
     assert client.post(f"/api/telegram/webhook/{cid}", json=update(1)).status_code == 403    # без заголовка
 
     assert hook(client, cid, update(10, "Как дела?")).status_code == 200
-    execs = wait_for(lambda: s.get("/executions").json())
+    execs = wait_finished(s)
     assert execs and execs[0]["source"] == "telegram" and execs[0]["status"] == "success"
     sent = [(m, p) for m, p in fake_net.telegram_calls if m == "sendMessage"]
     assert sent and sent[0][1]["chat_id"] == "555" and sent[0][1]["text"] == "Вы написали: Как дела? от ivan"

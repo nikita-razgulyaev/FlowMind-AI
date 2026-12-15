@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, refreshSession, setAccessToken, setSessionLostHandler } from "../api/client";
 import type { AppConfig, MeResponse } from "../types/app";
+import { useNotifications } from "./notifications";
 import { applyServerSettings, clearSettingsCache, setCloudOnly, setDeploymentDefaults } from "../utils/settings";
 
 interface AuthState {
@@ -52,6 +53,7 @@ export const useAuth = create<AuthState>((set, get) => ({
         await api.logout();
         setAccessToken(null);
         clearSettingsCache();
+        useNotifications.getState().reset();
         set({ me: null });
     },
 }));

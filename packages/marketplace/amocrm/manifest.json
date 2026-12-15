@@ -1,0 +1,11 @@
+{
+  "slug": "amocrm",
+  "name": "amoCRM",
+  "version": "0.1.0",
+  "sdkVersion": "0.1",
+  "auth": [{ "type": "oauth", "fields": ["subdomain", "access_token"] }],
+  "actions": [
+    { "key": "create_lead", "name": "Создать сделку", "description": "POST /api/v4/leads" },
+    { "key": "list_leads", "name": "Список сделок", "description": "GET /api/v4/leads" }
+  ]
+}

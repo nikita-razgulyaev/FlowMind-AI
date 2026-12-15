@@ -79,10 +79,45 @@ export const NODE_INFO: Record<string, NodeInfo> = {
         hint: "Находит в тексте нужное без нейросети: email, телефон, номер заказа, дату, сумму. Работает мгновенно и точно.",
         example: "Из «Где мой заказ? Номер 1234» достаёт «1234».",
     },
+    code: {
+        label: "Код (JS/TS)",
+        hint: "Выполняет JavaScript или TypeScript в отдельном процессе (не на сервере API). Секреты в код не передаются.",
+        example: "return { total: input.price * input.qty }",
+    },
+    function: {
+        label: "Код (JS/TS)",
+        hint: "Выполняет JavaScript или TypeScript в отдельном процессе (не на сервере API). Секреты в код не передаются.",
+        example: "return { total: input.price * input.qty }",
+    },
     print: {
         label: "Показать результат",
         hint: "Выводит результат на экран, чтобы проверить работу сценария.",
         example: "Показать ответ нейросети перед отправкой клиенту.",
+    },
+    loop: {
+        label: "Цикл",
+        hint: "Повторяет действия для элементов списка или N раз. Укажите max_iterations.",
+        example: "items={orders}",
+    },
+    merge: {
+        label: "Объединение",
+        hint: "Собирает результаты нескольких шагов (all / first / array).",
+        example: "policy=array",
+    },
+    integration: {
+        label: "Интеграция",
+        hint: "Marketplace package action (slug + action).",
+        example: "hello-world / greet",
+    },
+    subworkflow: {
+        label: "Подсценарий",
+        hint: "Запускает другой workflow как вложенный execution (parent_execution_id).",
+        example: "workflow_id=12",
+    },
+    wait: {
+        label: "Ожидание",
+        hint: "Пауза: до 30 с в Worker, дольше — статус Waiting без занятого процесса.",
+        example: "seconds=60",
     },
     http: {
         label: "Запрос к сервису",
@@ -116,6 +151,7 @@ export const PALETTE_TABS: Record<string, { label: string; hint: string }> = {
     ai: { label: "Нейросеть", hint: "Шаги, где текст пишет или анализирует нейросеть." },
     logic: { label: "Условия и данные", hint: "Условия, выбор вариантов, обработка и сборка текста, работа с данными: всё без нейросети." },
     apps: { label: "Сервисы", hint: "Telegram, почта, Google и другие сервисы, куда сценарий отправляет результат." },
+    developer: { label: "Разработчик", hint: "Код JS/TS в песочнице, без доступа к секретам и сетевым модулям Node." },
 };
 
 /** Краткий словарь терминов для обучения. */

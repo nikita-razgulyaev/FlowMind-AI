@@ -9,11 +9,13 @@ TEST_MODE = os.environ.get("TEST_MODE", "cloud")
 _tmp = tempfile.mkdtemp(prefix="flowmind-test-")
 os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{_tmp}/test.db")
 os.environ["DEPLOYMENT_MODE"] = TEST_MODE
+os.environ.setdefault("FLOWMIND_DB_NULLPOOL", "1")
 os.environ["SECRET_KEY"] = "test-secret-key-for-pytest-only-0123456789"
 os.environ["ADMIN_EMAIL"] = "boss@example.com"
 os.environ["DEMO_MODE"] = "true"
 os.environ["ROUTERAI_API_KEY"] = "test-platform-key"
 os.environ["PAYMENT_PROVIDER"] = "mock"
+os.environ["MOCK_PAYMENT_DELAY_SECONDS"] = "0"
 os.environ["FORMSPREE_URL"] = "https://formspree.io/f/testform"
 os.environ["PUBLIC_BASE_URL"] = "https://flowmind.test" if TEST_MODE == "cloud" else ""
 os.environ.pop("AUTH_ENABLED", None)

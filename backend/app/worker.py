@@ -3,7 +3,7 @@ import asyncio
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -226,6 +226,10 @@ class WorkflowEngine:
                 "output": result,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
+            # Долгий Wait: останавливаем продвижение графа, runner переведёт Execution в Waiting
+            if isinstance(result, dict) and result.get("_flowmind_wait"):
+                self.context["_flowmind_wait"] = {**result, "node_id": node["id"]}
+                break
         return self.context
 
     def _report(self, node_id: str, status: str, started: float | None = None):
@@ -296,6 +300,17 @@ class WorkflowEngine:
             "llm": self._handle_llm,
             "http": self._handle_http,
             "condition": self._handle_condition,
+            "router": self._handle_switch,  # Stage 3 alias
+            "loop": self._handle_loop,
+            "iterator": self._handle_loop,
+            "merge": self._handle_merge,
+            "join": self._handle_merge,
+            "subworkflow": self._handle_subworkflow,
+            "code": self._handle_code,
+            "integration": self._handle_integration,
+            "function": self._handle_code,
+            "wait": self._handle_wait,
+            "delay": self._handle_wait,
             "print": self._handle_print,
             "agent": self._handle_agent,
             "telegram_send": self._handle_telegram_send,
@@ -309,7 +324,31 @@ class WorkflowEngine:
         if not handler:
             return f"Unknown node type: {node['type']}"
         self._current_agent_id = node["id"]
-        return await handler(node.get("config", {}), trigger_data)
+        config = dict(node.get("config") or {})
+        # Generic input_mapping / mapping → "_mapped_input" (http/code/subworkflow handle themselves)
+        mapping = config.get("input_mapping") if config.get("input_mapping") is not None else config.get("mapping")
+        if mapping is not None and node.get("type") not in ("http", "code", "function", "subworkflow"):
+            try:
+                from .services.expressions import apply_mapping
+                config = {**config, "_mapped_input": apply_mapping(mapping, self.context)}
+            except Exception:
+                pass
+        result = await handler(config, trigger_data)
+        out_map = config.get("output_mapping")
+        if out_map is not None and result is not None:
+            try:
+                from .services.expressions import apply_mapping
+                ctx = dict(self.context)
+                ctx["output"] = result
+                ctx["result"] = result
+                if isinstance(result, dict):
+                    ctx.update({k: v for k, v in result.items() if isinstance(k, str)})
+                mapped = apply_mapping(out_map, ctx)
+                if mapped is not None:
+                    result = mapped
+            except Exception:
+                pass
+        return result
 
     async def _handle_manual(self, config, trigger_data, extra_vars=None):
         if isinstance(trigger_data, dict) and trigger_data.get("input") not in ("", {}, None):
@@ -408,8 +447,24 @@ class WorkflowEngine:
                 return f"HTTP Error: Invalid URL after template rendering: '{url}'. Make sure to provide a valid URL or trigger data."
 
             headers = loose_json(self._render_template(str(config.get("headers", "")), extra_vars)) or {}
-            body = self._render_template(str(config.get("body", "")), extra_vars)
+            # Stage 3 Mapping: body_mapping → JSON body
+            if config.get("body_mapping") or config.get("mapping"):
+                from .services.expressions import apply_mapping, build_context
+                names = dict(self.context)
+                if extra_vars:
+                    names.update(extra_vars)
+                mapped = apply_mapping(config.get("body_mapping") or config.get("mapping"), names)
+                body = json.dumps(mapped, ensure_ascii=False, default=str) if mapped is not None else ""
+            else:
+                body = self._render_template(str(config.get("body", "")), extra_vars)
             payload = {"json": loose_json(body)} if loose_json(body) is not None else ({"content": body} if body else {})
+            # Idempotency-Key: из config или стабильный ключ execution+node (Этап 2)
+            idem = config.get("idempotency_key") or config.get("Idempotency-Key")
+            if idem:
+                headers.setdefault("Idempotency-Key", self._render_template(str(idem), extra_vars))
+            elif self.execution_id:
+                # стабильный ключ для безопасного повтора одного и того же node execution
+                headers.setdefault("Idempotency-Key", f"fm-{self.execution_id}-{config.get('_node_id', 'http')}")
             origin_host = httpx.URL(url).host
 
             async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
@@ -661,6 +716,197 @@ class WorkflowEngine:
                 return False
             return {"gt": a > b, "gte": a >= b, "lt": a < b, "lte": a <= b}[operator]
         return False
+
+    async def _handle_loop(self, config, td, extra_vars=None):
+        """Loop/Iterator: выполняет body_nodes (id списка) или возвращает items для внешнего Orchestrator.
+
+        MVP: если в config есть body_node_ids — последовательно вызывает их для каждого item,
+        иначе возвращает {items, count} для последующих рёбер (итерационный контекст в context).
+        """
+        from .services.control_flow import normalize_loop_items, iteration_path
+        from .services.expressions import build_context
+
+        names = dict(self.context)
+        if extra_vars:
+            names.update(extra_vars)
+        items = normalize_loop_items(config or {}, names)
+        body_ids = config.get("body_node_ids") or config.get("body") or []
+        if isinstance(body_ids, str):
+            body_ids = [x.strip() for x in body_ids.split(",") if x.strip()]
+        results = []
+        loop_id = getattr(self, "_current_agent_id", "loop") or "loop"
+        parent_path = (extra_vars or {}).get("_iteration_path", "")
+        for idx, item in enumerate(items):
+            path = iteration_path(parent_path, str(loop_id), idx)
+            iter_vars = {"item": item, "index": idx, "_iteration_path": path}
+            if isinstance(item, dict):
+                iter_vars.update({k: v for k, v in item.items() if isinstance(k, str)})
+            body_out = {}
+            # iteration context available as {item}, {index}, {loop_item}
+            prev_item = self.context.get("item")
+            prev_index = self.context.get("index")
+            self.context["item"] = item
+            self.context["index"] = idx
+            self.context["loop_item"] = item
+            self.context["_iteration_path"] = path
+            try:
+                for bid in body_ids:
+                    node = self.nodes_by_id.get(bid) or next(
+                        (n for n in self.workflow.get("nodes", []) if n.get("id") == bid), None
+                    )
+                    if not node:
+                        continue
+                    try:
+                        out = await self._execute_node(node, td)
+                        self.context[bid] = out
+                        body_out[bid] = out
+                    except Exception as exc:
+                        body_out[bid] = f"Loop body error: {exc}"
+            finally:
+                if prev_item is not None:
+                    self.context["item"] = prev_item
+                else:
+                    self.context.pop("item", None)
+                if prev_index is not None:
+                    self.context["index"] = prev_index
+                else:
+                    self.context.pop("index", None)
+            results.append({"index": idx, "item": item, "body": body_out, "iteration_path": path})
+        return {"items": items, "results": results, "count": len(items)}
+
+    async def _handle_merge(self, config, td, extra_vars=None):
+        """Merge/Join: собирает выходы указанных branch_node_ids из context."""
+        from .services.control_flow import merge_results
+        ids = config.get("branch_node_ids") or config.get("sources") or []
+        if isinstance(ids, str):
+            ids = [x.strip() for x in ids.split(",") if x.strip()]
+        branches = {}
+        for nid in ids:
+            if nid in self.context:
+                branches[nid] = self.context[nid]
+        if not branches:
+            # fallback: все известные outputs кроме триггеров
+            branches = {k: v for k, v in self.context.items() if not k.startswith("_")}
+        policy = (config or {}).get("policy") or "all"
+        return merge_results(branches, policy=policy)
+
+    async def _handle_subworkflow(self, config, td, extra_vars=None):
+        """Subworkflow: в синхронном MVP запускает дочерний WorkflowEngine на том же процессе.
+
+        Полный child Execution + parent_execution_id — через API/orchestrator; здесь — inline graph run.
+        """
+        from .services.expressions import render_template, apply_mapping
+
+        names = dict(self.context)
+        if extra_vars:
+            names.update(extra_vars)
+        input_mapping = config.get("input_mapping") or config.get("input")
+        if input_mapping is not None:
+            child_input = apply_mapping(input_mapping, names) if isinstance(input_mapping, (dict, list)) else render_template(input_mapping, names)
+        else:
+            child_input = td
+        # Inline nodes/edges embedded in config (portable sub-graph) or external id handled by runner
+        sub_nodes = config.get("nodes")
+        sub_edges = config.get("edges")
+        if sub_nodes:
+            child_engine = WorkflowEngine(
+                {"nodes": sub_nodes, "edges": sub_edges or []},
+                getattr(self, "execution_id", 0),
+                connections=self.connections,
+                llm_guard=getattr(self, "llm_guard", None),
+            )
+            child_engine.llm = self.llm
+            await child_engine.execute(child_input if isinstance(child_input, dict) else {"input": child_input})
+            return {"status": "completed", "context": child_engine.context, "input": child_input}
+        return {
+            "status": "deferred",
+            "message": "External subworkflow requires workflow_id; use Execution API / orchestrator",
+            "config": {k: config.get(k) for k in ("workflow_id", "workflow_version_id") if config.get(k)},
+            "input": child_input,
+        }
+
+    async def _handle_wait(self, config, td, extra_vars=None):
+        """Wait/Delay: краткая задержка в процессе или маркер Waiting для Orchestrator.
+
+        seconds <= 30 — sleep в Worker; иначе возвращает wait-маркер (Orchestrator → Waiting).
+        """
+        raw = config.get("seconds") or config.get("delay") or config.get("duration") or 0
+        try:
+            if isinstance(raw, str) and any(c in raw for c in "{."):
+                rendered = self._render_template(str(raw), extra_vars)
+                seconds = float(rendered or 0)
+            else:
+                seconds = float(raw or 0)
+        except (TypeError, ValueError):
+            seconds = 0
+        seconds = max(0.0, min(seconds, 86400.0 * 7))  # cap 7 days marker
+        reason = self._render_template(str(config.get("reason") or "delay"), extra_vars)
+        if seconds <= 30:
+            await asyncio.sleep(seconds)
+            return {"waited": seconds, "mode": "inline", "reason": reason}
+        # Долгое ожидание — не держим worker: сигнал для runner/orchestrator
+        now = datetime.now(timezone.utc)
+        return {
+            "_flowmind_wait": True,
+            "seconds": seconds,
+            "reason": reason,
+            "started_at": now.isoformat(),
+            "resume_at": (now + timedelta(seconds=seconds)).isoformat(),
+        }
+
+    async def _handle_integration(self, config, td, extra_vars=None):
+        """Marketplace integration action: config.integration=slug, config.action=key."""
+        from .services.integration_runtime import run_action
+        from .services.expressions import apply_mapping, build_context, resolve_template
+
+        cfg = config or {}
+        slug = cfg.get("integration") or cfg.get("slug") or cfg.get("package")
+        action = cfg.get("action") or cfg.get("action_key")
+        names = dict(self.context)
+        if isinstance(td, dict):
+            names.setdefault("input", td.get("input", td))
+            names.setdefault("trigger", td)
+            for k, v in td.items():
+                names.setdefault(k, v)
+        if extra_vars:
+            names.update(extra_vars)
+        input_data = cfg.get("input")
+        if cfg.get("input_mapping") is not None or cfg.get("mapping") is not None:
+            mapped = apply_mapping(cfg.get("input_mapping") or cfg.get("mapping"), names)
+            input_data = mapped if mapped is not None else input_data
+        elif isinstance(input_data, str):
+            input_data = resolve_template(input_data, names)
+        result = run_action(str(slug or ""), str(action or ""), input_data)
+        if not result.get("ok", True) and result.get("error"):
+            return f"Integration error: {result.get('error')}"
+        return result
+
+    async def _handle_code(self, config, td, extra_vars=None):
+        """JS/TS Code node: исполнение в отдельном Node-процессе (не в API)."""
+        from .services.code_sandbox import run_js_sandbox
+        source = config.get("code") or config.get("source") or config.get("script") or ""
+        language = (config.get("language") or config.get("lang") or "javascript").lower()
+        names = dict(self.context)
+        if extra_vars:
+            names.update(extra_vars)
+        # input для кода: mapping или trigger
+        code_input = td
+        if config.get("input_mapping"):
+            from .services.expressions import apply_mapping
+            code_input = apply_mapping(config["input_mapping"], names)
+        elif config.get("input"):
+            code_input = self._render_template(str(config.get("input")), extra_vars)
+        # subprocess — не блокируем event loop надолго
+        result = await asyncio.to_thread(
+            run_js_sandbox,
+            source,
+            input_data=code_input,
+            context={k: v for k, v in names.items() if not str(k).startswith("_")},
+            language=language,
+        )
+        if not result.get("ok"):
+            return f"Code Error: {result.get('error', 'unknown')}"
+        return result.get("result")
 
     async def _handle_print(self, config, td, extra_vars=None):
         return self._render_template(config.get("value", "{last_result}"), extra_vars)

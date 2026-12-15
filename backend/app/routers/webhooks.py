@@ -58,5 +58,26 @@ async def receive_webhook(workflow_id: int, token: str, request: Request, db: As
         "input": text,
         "webhook": {"body": body, "query": dict(request.query_params), "method": request.method},
     }
+
+    # Дедупликация доставки (Idempotency-Key / X-Delivery-Id / body.id)
+    from ..services.execution_plane import claim_idempotency, store_idempotency_result
+    import hashlib
+    idemp = (
+        request.headers.get("Idempotency-Key")
+        or request.headers.get("X-Delivery-Id")
+        or request.headers.get("X-Request-Id")
+        or (body.get("id") if isinstance(body, dict) else None)
+        or (body.get("event_id") if isinstance(body, dict) else None)
+    )
+    if not idemp:
+        # fallback: hash of method+path+body (short window still useful for retries)
+        idemp = hashlib.sha256(f"{request.method}:{workflow_id}:{text[:4000]}".encode()).hexdigest()[:32]
+    is_new, prev = await claim_idempotency(db, scope=f"webhook:{workflow_id}", key=str(idemp))
+    if not is_new and prev and prev.get("result"):
+        return {**prev["result"], "deduplicated": True}
+
     execution = await run_workflow(db, user, wf, trigger, source="webhook")
-    return {"execution_id": execution.id, "status": execution.status}
+    result = {"execution_id": execution.id, "status": execution.status}
+    await store_idempotency_result(db, scope=f"webhook:{workflow_id}", key=str(idemp), result=result)
+    await db.commit()
+    return result

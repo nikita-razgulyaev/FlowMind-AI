@@ -58,6 +58,32 @@ def decode_access_token(token: str) -> Optional[int]:
         return None
 
 
+def create_mfa_token(user_id: int, expires_minutes: int = 5) -> str:
+    """Короткий JWT после пароля, до ввода TOTP."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "iat": now,
+        "exp": now + timedelta(minutes=expires_minutes),
+        "typ": "mfa",
+        "purpose": "mfa",
+    }
+    return jwt.encode(payload, settings.secret_key, algorithm="HS256")
+
+
+def decode_mfa_token(token: str) -> Optional[int]:
+    try:
+        data = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        return None
+    if data.get("typ") != "mfa" and data.get("purpose") != "mfa":
+        return None
+    try:
+        return int(data["sub"])
+    except (KeyError, ValueError):
+        return None
+
+
 # ───── одноразовые токены (refresh, письма) ─────
 def new_token() -> str:
     return secrets.token_urlsafe(32)
@@ -78,10 +104,25 @@ def constant_eq(a: str, b: str) -> bool:
 
 
 # ───── шифрование секретов ─────
-def _fernet() -> Fernet:
-    seed = (settings.encryption_key or settings.secret_key).encode()
-    key = base64.urlsafe_b64encode(hashlib.sha256(seed).digest())
+def _fernet_from_seed(seed: str) -> Fernet:
+    key = base64.urlsafe_b64encode(hashlib.sha256(seed.encode()).digest())
     return Fernet(key)
+
+
+def _fernet() -> Fernet:
+    seed = (settings.encryption_key or settings.secret_key)
+    return _fernet_from_seed(seed)
+
+
+def _fernet_candidates() -> list[Fernet]:
+    """Текущий ключ + ENCRYPTION_KEY_PREVIOUS (через запятую) для ротации."""
+    out = [_fernet()]
+    prev = (getattr(settings, "encryption_key_previous", None) or "").strip()
+    for part in prev.split(","):
+        part = part.strip()
+        if part:
+            out.append(_fernet_from_seed(part))
+    return out
 
 
 def encrypt_value(value: str) -> str:
@@ -93,10 +134,23 @@ def encrypt_value(value: str) -> str:
 def decrypt_value(value: Any) -> Any:
     if not isinstance(value, str) or not value.startswith(ENC_PREFIX):
         return value          # старые (незашифрованные) значения читаются как есть
-    try:
-        return _fernet().decrypt(value[len(ENC_PREFIX):].encode()).decode()
-    except InvalidToken:
-        return ""
+    token = value[len(ENC_PREFIX):].encode()
+    for f in _fernet_candidates():
+        try:
+            return f.decrypt(token).decode()
+        except InvalidToken:
+            continue
+    return ""
+
+
+def reencrypt_value(value: str) -> str:
+    """Расшифровать любым старым ключом и зашифровать текущим (батч ротации)."""
+    plain = decrypt_value(value)
+    if not plain or not isinstance(plain, str):
+        return value
+    if isinstance(value, str) and value.startswith(ENC_PREFIX):
+        return encrypt_value(plain)
+    return value
 
 
 SECRET_KEYS = {"api_key", "bot_token", "token", "password", "secret", "access_token", "refresh_token"}

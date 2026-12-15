@@ -23,8 +23,7 @@ describe("buildLines", () => {
     ];
 
     it("показывает текст триггера и ответ нейросети, даже если вход запуска пустой", () => {
-        const lines = buildLines("", logs);
-        expect(lines).toEqual([
+        expect(buildLines("", logs)).toEqual([
             { who: "Пользователь", text: "Где мой заказ 5521?", tone: "user" },
             { who: "Нейросеть", text: "Добрый день! Проверяем Ваш заказ.", tone: "agent" },
         ]);
